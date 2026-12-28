@@ -22,7 +22,7 @@ const OTHER_DISK: i32 = 17;
 const FULL: [i32; 3] = [39, 112, 1295];
 const EXISTS: [i32; 2] = [80, 183];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct Rules {
     pub moving: bool,
     /// Verser un dossier dans celui qui porte déjà son nom.

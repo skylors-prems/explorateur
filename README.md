@@ -2,7 +2,7 @@
 
 Un explorateur de fichiers rapide et gratuit pour Windows 10 et 11, écrit en Rust.
 
-**[Le site](https://explorateur-app.github.io/)** · **[Télécharger Explorateur-Setup.exe](https://github.com/skylors-prems/explorateur/releases/latest/download/Explorateur-Setup.exe)**
+**[Le site](https://explorateur-app.github.io/)** · **[Microsoft Store](https://apps.microsoft.com/detail/9NMMW6NXS8DQ)** (sans l'option « Remplacer ») · **[Télécharger Explorateur-Setup.exe](https://github.com/skylors-prems/explorateur/releases/latest/download/Explorateur-Setup.exe)**
 
 ![L'accueil](https://explorateur-app.github.io/images/accueil.webp)
 
@@ -11,6 +11,7 @@ Un explorateur de fichiers rapide et gratuit pour Windows 10 et 11, écrit en Ru
 - Copie, déplacement et décompression `.zip` sur plusieurs fichiers à la fois.
 - Galerie de vraies images, aperçu rapide avec la barre d'espace.
 - Carte de l'espace occupé, bloc par bloc (`Ctrl+E`).
+- « Qui bloque ce fichier ? » : le programme qui empêche de le supprimer, et un bouton pour le fermer.
 - Palette pour aller partout au clavier (`Ctrl+K`).
 - Onglets, double volet, couleurs de dossiers, thèmes clair et sombre.
 - En option : remplacement de l'Explorateur Windows, et raccourcis vers les projets de Claude Code.

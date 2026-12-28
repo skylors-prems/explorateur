@@ -17,6 +17,7 @@ pub mod integration;
 pub mod kind;
 pub mod layout;
 pub mod listing;
+pub mod locks;
 pub mod ops;
 pub mod over;
 pub mod paint;

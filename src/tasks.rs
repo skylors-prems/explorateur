@@ -40,6 +40,8 @@ pub enum Msg {
     Map { visit: u64, map: Map, finished: bool },
     Done { job: u64, outcome: Outcome },
     Programs(u64, Vec<Program>),
+    /// Programmes qui tiennent des fichiers, pour la recherche de ce numéro.
+    Locks(u64, crate::locks::Users),
     Failed(String),
     Note(String),
 }
@@ -403,6 +405,8 @@ pub fn load_programs(out: &Outbox, ext: u64) {
 
 pub enum Work {
     Do(Job),
+    /// Même travail, en laissant Windows poser ses questions.
+    Insist(Job),
     Undo(Undo),
 }
 
@@ -411,7 +415,8 @@ pub fn run_job(out: &Outbox, id: u64, work: Work, owner: HWND, progress: Arc<Pro
     out.run(move |out| {
         let owner = HWND(owner as *mut _);
         let outcome = match &work {
-            Work::Do(job) => ops::run(job, owner, &progress),
+            Work::Do(job) => ops::attempt(job, owner, &progress),
+            Work::Insist(job) => ops::run(job, owner, &progress),
             Work::Undo(undo) => ops::undo(undo, owner, &progress),
         };
         out.send(Msg::Done { job: id, outcome });

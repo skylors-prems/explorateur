@@ -123,6 +123,22 @@ fn main() {
                 }
                 app.redraw();
             }
+            // Programmes inventés dans « Qui bloque ce fichier ? », pour les captures publiques.
+            "bloque" => {
+                use explorateur::locks::{End, Holder, Users};
+                use explorateur::over::{Dialog, Over};
+                if let Some(Over::Dialog(Dialog::Locks(l))) = &mut app.over {
+                    let sample = l.paths[0].clone();
+                    let one = |name: &str, exe: &str, files, firm, end| Holder { pids: vec![1 << 30], name: name.into(), exe: Some(exe.into()), files, sample: sample.clone(), firm, end };
+                    let holders = vec![
+                        one("Bloc-notes", r"C:\Windows\System32\notepad.exe", 1, true, End::Ask),
+                        one("Interpréteur de commandes Windows", r"C:\Windows\System32\cmd.exe", 1, true, End::Stop),
+                        one("Explorateur Windows", r"C:\Windows\explorer.exe", 1, false, End::Folder),
+                    ];
+                    l.found = Some(Users { holders, partial: false });
+                }
+                app.redraw();
+            }
             "claude" => {
                 app.s.claude = value == "oui";
                 app.load_claude();

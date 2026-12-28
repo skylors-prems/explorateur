@@ -4,11 +4,12 @@
 
 use crate::images::start_com;
 use crate::integration::may_create;
+use crate::locks;
 use crate::transfer::{self, Rules};
 use crate::trash;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -32,6 +33,8 @@ pub enum Job {
     Move { sources: Vec<PathBuf>, dest: PathBuf, clash: Clash },
     /// Déplacements et renommages un par un, vers un chemin précis.
     Exact(Vec<(PathBuf, PathBuf)>),
+    /// Ce qu'un transfert n'a pas pu finir, et les dossiers à retirer une fois vides.
+    Rest { pairs: Vec<(PathBuf, PathBuf)>, rules: Rules, emptied: Vec<PathBuf> },
     Recycle(Vec<PathBuf>),
     Erase(Vec<PathBuf>),
 }
@@ -41,6 +44,7 @@ impl Job {
         match self {
             Job::Copy { .. } => "Copie",
             Job::Move { .. } => "Déplacement",
+            Job::Rest { rules, .. } => if rules.moving { "Déplacement" } else { "Copie" },
             Job::Exact(_) => "Renommage",
             Job::Recycle(_) => "Mise à la corbeille",
             Job::Erase(_) => "Suppression",
@@ -296,6 +300,8 @@ pub struct Outcome {
     pub cancelled: bool,
     /// Éléments apparus, à sélectionner à l'arrivée.
     pub fresh: Vec<PathBuf>,
+    /// Des fichiers sont tenus par un autre programme : lesquels, et quoi refaire ensuite.
+    pub blocked: Option<(Vec<PathBuf>, Job)>,
 }
 
 pub fn shell_item(path: &Path) -> Result<IShellItem> {
@@ -306,20 +312,37 @@ pub fn shell_item(path: &Path) -> Result<IShellItem> {
 /// Exécute l'opération jusqu'au bout. À lancer sur un fil à part.
 /// Sans fenêtre (`owner` vide), Windows ne pose aucune question.
 pub fn run(job: &Job, owner: HWND, progress: &Arc<Progress>) -> Outcome {
+    execute(job, owner, progress, false)
+}
+
+/// Comme `run`, mais s'arrête devant un fichier pris par un autre programme, pour dire lequel.
+pub fn attempt(job: &Job, owner: HWND, progress: &Arc<Progress>) -> Outcome {
+    execute(job, owner, progress, true)
+}
+
+fn execute(job: &Job, owner: HWND, progress: &Arc<Progress>, tell: bool) -> Outcome {
     start_com();
+    let blocked = |paths: Vec<PathBuf>| Outcome { blocked: Some((paths, job.clone())), ..Default::default() };
     match job {
         Job::Copy { sources, dest, clash } => {
             let replace = *clash == Clash::Replace;
-            deliver(&targets(sources, dest, *clash), Rules { moving: false, merge: replace, replace }, owner, progress)
+            deliver(&targets(sources, dest, *clash), Rules { moving: false, merge: replace, replace }, owner, progress, tell)
         }
         Job::Move { sources, .. } if sources.iter().any(|s| s.file_name().is_none()) => {
             Outcome { error: Some("un disque entier ne se déplace pas".into()), ..Default::default() }
         }
         Job::Move { sources, dest, clash } => {
             let replace = *clash == Clash::Replace;
-            deliver(&targets(sources, dest, *clash), Rules { moving: true, merge: replace, replace }, owner, progress)
+            deliver(&targets(sources, dest, *clash), Rules { moving: true, merge: replace, replace }, owner, progress, tell)
         }
-        Job::Exact(pairs) => deliver(pairs, Rules { moving: true, ..Default::default() }, owner, progress),
+        Job::Exact(pairs) => deliver(pairs, Rules { moving: true, ..Default::default() }, owner, progress, tell),
+        Job::Rest { pairs, rules, emptied } => {
+            let out = deliver(pairs, *rules, owner, progress, tell);
+            transfer::sweep(emptied.clone());
+            out
+        }
+        // Un gros dossier n'attend pas la fin de cette vérification : Windows prend le relais.
+        Job::Recycle(paths) if tell && locks::stuck(paths, Duration::from_millis(400)) => blocked(paths.clone()),
         Job::Recycle(paths) => {
             let (log, mut out) = windows(owner, progress, Plan::Delete(paths, true));
             out.done = log.recycled.len();
@@ -329,6 +352,9 @@ pub fn run(job: &Job, owner: HWND, progress: &Arc<Progress>) -> Outcome {
         Job::Erase(paths) => {
             let kept = transfer::erase(paths, progress);
             let mut out = Outcome { cancelled: progress.is_cancelled(), ..Default::default() };
+            if tell && !kept.is_empty() && !out.cancelled && locks::stuck(&kept, LOOK) {
+                return blocked(kept);
+            }
             if !kept.is_empty() && !out.cancelled {
                 out = windows(owner, progress, Plan::Delete(&kept, false)).1;
             }
@@ -371,7 +397,7 @@ fn targets(sources: &[PathBuf], dest: &Path, clash: Clash) -> Vec<(PathBuf, Path
 }
 
 /// Transfère, laisse à Windows ce qui résiste, puis note de quoi revenir en arrière.
-fn deliver(pairs: &[(PathBuf, PathBuf)], rules: Rules, owner: HWND, progress: &Arc<Progress>) -> Outcome {
+fn deliver(pairs: &[(PathBuf, PathBuf)], rules: Rules, owner: HWND, progress: &Arc<Progress>, tell: bool) -> Outcome {
     if let Some(e) = pairs.iter().filter_map(|(_, to)| to.parent()).find_map(|dir| may_create(dir).err()) {
         return Outcome { error: Some(e), ..Default::default() };
     }
@@ -379,7 +405,10 @@ fn deliver(pairs: &[(PathBuf, PathBuf)], rules: Rules, owner: HWND, progress: &A
     let clean = pairs.iter().all(|(from, to)| transfer::same(from, to) || to.symlink_metadata().is_err());
     let report = transfer::deliver(pairs, rules, progress);
     let mut out = Outcome { error: report.error, cancelled: progress.is_cancelled(), ..Default::default() };
-    if !report.left.is_empty() && out.error.is_none() && !out.cancelled {
+    if tell && !report.left.is_empty() && out.error.is_none() && !out.cancelled {
+        out.blocked = held(&report.left, rules).map(|paths| (paths, Job::Rest { pairs: report.left.clone(), rules, emptied: report.emptied.clone() }));
+    }
+    if !report.left.is_empty() && out.error.is_none() && !out.cancelled && out.blocked.is_none() {
         out = windows(owner, progress, Plan::Deliver(&report.left, rules)).1;
     }
     transfer::sweep(report.emptied);
@@ -392,6 +421,18 @@ fn deliver(pairs: &[(PathBuf, PathBuf)], rules: Rules, owner: HWND, progress: &A
         false => Some(Undo::Created(out.fresh.clone())),
     };
     out
+}
+
+/// Temps laissé à la recherche d'un programme gênant, une fois l'opération refusée.
+const LOOK: Duration = Duration::from_millis(1500);
+
+/// Parmi ce qui a résisté, ce que d'autres programmes utilisent.
+fn held(left: &[(PathBuf, PathBuf)], rules: Rules) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> = left.iter().flat_map(|(from, to)| [Some(from), Some(to).filter(|t| t.is_file())]).flatten().cloned().collect();
+    // Un dossier ne se déplace pas tant que quelque chose dedans est ouvert, même sans gêne.
+    let dir = rules.moving && left.iter().any(|(from, _)| from.is_dir());
+    let found = locks::scan(&paths, LOOK, &AtomicBool::new(false));
+    found.holders.iter().any(|h| h.firm || dir).then_some(paths)
 }
 
 /// Travail confié au moteur de Windows.
@@ -473,7 +514,7 @@ pub fn undo(u: &Undo, owner: HWND, progress: &Arc<Progress>) -> Outcome {
             start_com();
             let back: Vec<_> = pairs.iter().rev().map(|(before, after)| (after.clone(), before.clone())).collect();
             // Un déplacement interrompu a pu laisser une partie au départ : on y reverse le reste.
-            deliver(&back, Rules { moving: true, merge: true, replace: false }, owner, progress)
+            deliver(&back, Rules { moving: true, merge: true, replace: false }, owner, progress, false)
         }
         Undo::Created(paths) => run(&Job::Recycle(paths.clone()), owner, progress),
         Undo::Recycled(origins) => {

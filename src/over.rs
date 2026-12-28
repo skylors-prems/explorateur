@@ -10,7 +10,8 @@ use crate::integration;
 use crate::kind::Kind;
 use crate::images::Key;
 use crate::listing::{Choice, Sort, fold_str};
-use crate::ops::{self, Clash};
+use crate::locks::{self, End, Holder, Users};
+use crate::ops::{self, Clash, Job};
 use crate::paint::{BAR_ITEM, BAR_MORE, BAR_NEW, BAR_VIEW, Look, item_icon};
 use crate::places::same;
 use crate::settings::View;
@@ -19,6 +20,9 @@ use crate::tasks::{self, Msg};
 use crate::theme::{ACCENTS, FOLDERS, Mode};
 use crate::ui::{Act, Cursor, Tone};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +92,30 @@ pub enum Dialog {
     Erase(Vec<PathBuf>),
     EmptyTrash,
     Batch(Batch),
+    Locks(Locks),
 }
+
+/// « Qui bloque ce fichier ? »
+pub struct Locks {
+    id: u64,
+    pub paths: Vec<PathBuf>,
+    /// Opération arrêtée par ces programmes, à reprendre ; `true` si elle vient d'un « couper ».
+    retry: Option<(Job, bool)>,
+    pub found: Option<Users>,
+    /// Programmes à qui on a déjà demandé de se fermer.
+    asked: Vec<u32>,
+    /// Une fenêtre fermée ne cherche plus.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Au-delà, les boutons ne tiennent plus.
+const HOLDERS: usize = 6;
 
 /// Renommage de plusieurs fichiers à la fois.
 pub struct Batch {
@@ -193,6 +220,8 @@ fn score(typed: &[char], name: &str) -> Option<i32> {
 const ROW: f32 = 32.0;
 const QUICK_PREV: u8 = 60;
 const QUICK_NEXT: u8 = 61;
+/// Bouton du premier programme gênant.
+const HOLDER: u8 = 100;
 
 impl App {
     // ------------------------------------------------ composition des menus
@@ -300,7 +329,10 @@ impl App {
             let entries = self.entries(&[&[Cmd::Claude, Cmd::Terminal, Cmd::Code, Cmd::Space]]);
             e.push(Entry::Sub { label: "Outils", glyph: '\u{EC7A}', entries });
         }
-        e.extend([Cmd::CopyPath, Cmd::Properties, Cmd::More].map(|c| self.entry(c)));
+        e.push(self.entry(Cmd::CopyPath));
+        let what = if !one { "Qui bloque ces éléments ?" } else if dir { "Qui bloque ce dossier ?" } else { Cmd::Locks.info().label };
+        e.push(Entry::Do { what: Do::Cmd(Cmd::Locks), label: what.into(), glyph: Cmd::Locks.info().glyph, keys: "", on: false });
+        e.extend([Cmd::Properties, Cmd::More].map(|c| self.entry(c)));
         self.open_menu(e, x, y);
         if one && !dir {
             self.menus[0].programs = Some(ext);
@@ -1109,6 +1141,7 @@ impl App {
                 r.take_top(8.0);
                 self.name_list(g, Rect { h: r.h - 10.0, ..r }, &taken);
             }
+            Dialog::Locks(_) => self.paint_locks(g, all),
             Dialog::Batch(b) => {
                 let names = b.names();
                 let problem = b.problem(&names);
@@ -1186,6 +1219,7 @@ impl App {
                 self.rename_all(pairs);
                 return self.redraw();
             }
+            (Some(Over::Dialog(Dialog::Locks(_))), 1..) => return self.answer_locks(n),
             _ => {}
         }
         let Some(Over::Dialog(d)) = self.over.take() else { return };
@@ -1214,6 +1248,154 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    // ------------------------------------------------ qui bloque ce fichier ?
+
+    pub fn show_locks(&mut self, paths: Vec<PathBuf>, retry: Option<Job>, cut: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let id = self.id();
+        self.over = Some(Over::Dialog(Dialog::Locks(Locks { id, paths, retry: retry.map(|j| (j, cut)), found: None, asked: Vec::new(), stop: Arc::default() })));
+        self.look_locks(None);
+        self.redraw();
+    }
+
+    /// Cherche, après avoir fermé un programme s'il est donné ; `true` pour l'arrêter net.
+    fn look_locks(&mut self, first: Option<(Holder, bool)>) {
+        let Some(Over::Dialog(Dialog::Locks(l))) = &mut self.over else { return };
+        let (id, paths, stop) = (l.id, l.paths.clone(), l.stop.clone());
+        self.out.run(move |out| {
+            if let Some((h, force)) = first {
+                locks::end(&h, force);
+            }
+            out.send(Msg::Locks(id, locks::scan(&paths, Duration::from_secs(8), &stop)));
+        });
+    }
+
+    pub fn locks_found(&mut self, id: u64, found: Users) {
+        let Some(Over::Dialog(Dialog::Locks(l))) = &mut self.over else { return };
+        if l.id != id {
+            return;
+        }
+        // Le dernier programme gênant vient de partir : l'opération arrêtée reprend toute seule.
+        let freed = !l.asked.is_empty() && !found.holders.iter().any(|h| h.firm);
+        l.found = Some(found);
+        if freed && l.retry.is_some() {
+            self.answer_locks(1);
+        }
+        self.redraw();
+    }
+
+    fn answer_locks(&mut self, n: u8) {
+        let Some(Over::Dialog(Dialog::Locks(l))) = &mut self.over else { return };
+        if let Some(i) = n.checked_sub(HOLDER) {
+            // Pendant une recherche, la liste affichée n'est plus sûre.
+            let Some(h) = l.found.as_ref().and_then(|f| f.holders.get(i as usize)).cloned() else { return };
+            let force = h.end == End::Stop || h.pids.iter().any(|p| l.asked.contains(p));
+            l.asked.extend(&h.pids);
+            l.found = None;
+            self.look_locks(Some((h, force)));
+        } else if let Some((job, cut)) = l.retry.take() {
+            // Toujours bloqué, et l'utilisateur insiste : Windows posera ses propres questions.
+            let insist = l.found.as_ref().is_none_or(|f| !f.holders.is_empty());
+            self.over = None;
+            self.launch(job, cut, insist);
+        } else {
+            l.found = None;
+            self.look_locks(None);
+        }
+        self.redraw();
+    }
+
+    fn paint_locks(&mut self, g: &mut Gfx, all: Rect) {
+        let t = self.ui.t;
+        let Some(Over::Dialog(Dialog::Locks(l))) = &self.over else { return };
+        let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+        let what = if l.paths.len() == 1 { format!("« {} »", name(&l.paths[0])) } else { format!("ces {} éléments", l.paths.len()) };
+        let (retry, asked) = (l.retry.is_some(), l.asked.clone());
+        let found = l.found.clone();
+        let list = found.as_ref().map_or(&[][..], |f| &f.holders);
+        let shown = list.len().min(HOLDERS);
+        let noun = match &l.paths[..] {
+            [p] if p.is_dir() => "ce dossier",
+            [_] => "ce fichier",
+            _ => "ces éléments",
+        };
+        let title = if retry { format!("Un programme garde {noun}") } else { format!("Qui bloque {noun} ?") };
+        const LINE: f32 = 58.0;
+        let mut r = self.panel(g, all, 600.0, 172.0 + (shown.max(1) as f32) * LINE, &title);
+        let firm = list.iter().any(|h| h.firm);
+        let note = match (&found, list.len()) {
+            (None, _) => format!("Je cherche qui utilise {what}…"),
+            (Some(f), 0) if f.partial => format!("Rien trouvé dans {what}, mais il y a trop de fichiers pour tout regarder."),
+            (_, 0) => format!("Aucun programme n'utilise {what}."),
+            _ if firm || retry => format!("Impossible de toucher à {what} tant que c'est ouvert :"),
+            _ => format!("Rien ne bloque {what}, mais c'est ouvert ici :"),
+        };
+        g.text(&note, r.take_top(24.0), Font::Body, t.soft, Align::Left);
+        let low = r.take_bottom(40.0);
+        let main = if retry { "Réessayer" } else { "Chercher encore" };
+        self.buttons(g, low, &[(main, 1, if retry { Tone::Accent } else { Tone::Plain }), (if retry { "Laisser" } else { "OK" }, 0, Tone::Plain)]);
+        if list.len() > shown {
+            g.text(&format!("et {} de plus", list.len() - shown), Rect { w: low.w - 280.0, ..low }, Font::Small, t.faint, Align::Left);
+        }
+        r.take_top(8.0);
+        if list.is_empty() {
+            let line = Rect { h: LINE - 8.0, ..r };
+            let text = match &found {
+                None => "",
+                Some(_) => "Si Windows refuse quand même, c'est une question de droits d'accès.",
+            };
+            g.text(text, line, Font::Small, t.faint, Align::Left);
+        }
+        for (i, h) in list.iter().take(shown).enumerate() {
+            let line = r.take_top(LINE);
+            g.round(line.inset(0.0, 3.0), 10.0, t.field);
+            g.outline(line.inset(0.0, 3.0), 10.0, 1.0, t.line);
+            let mut inner = line.inset(12.0, 3.0);
+            let again = h.pids.iter().any(|p| asked.contains(p));
+            // Ce qui ne gêne personne n'a pas à être fermé.
+            let act = match h.end {
+                _ if !h.firm && !retry => None,
+                End::Ask if again => Some(("Forcer", Tone::Danger)),
+                End::Ask => Some(("Fermer", Tone::Accent)),
+                End::Stop => Some(("Arrêter", Tone::Danger)),
+                _ => None,
+            };
+            if let Some((label, tone)) = act {
+                let w = self.ui.button_width(g, None, label).max(88.0);
+                let b = inner.take_right(w);
+                self.ui.button(g, b.centered(w, 32.0), None, label, Act::Button(HOLDER + i as u8), tone);
+                inner.take_right(12.0);
+            }
+            let icon = inner.take_left(38.0);
+            let place = g.snap_rect(Rect::new(icon.x, icon.cy() - 14.0, 28.0, 28.0));
+            let px = g.px(place.w);
+            let image = h.exe.as_ref().and_then(|e| self.images.get(Key::File(e.clone(), px), e, self.ui.now).map(|(i, a)| (i[0].clone(), a)));
+            match image {
+                Some((img, a)) => {
+                    if a < 1.0 {
+                        self.ui.touch(place);
+                    }
+                    g.draw(&img, place, a);
+                }
+                None => g.icon('\u{ECAA}', place.cx(), place.cy(), Font::Icon, t.faint),
+            }
+            let sample = name(&h.sample);
+            let detail = match h.end {
+                End::Folder => "Ferme sa fenêtre qui montre ce dossier, ou son volet d'aperçu.".into(),
+                End::Never => "Fait partie de Windows : il le lâchera tout seul, ou après un redémarrage.".into(),
+                _ if again => "Toujours ouvert. Forcer perd ce qui n'est pas enregistré.".into(),
+                _ if !h.firm => format!("Utilise « {sample} » sans le bloquer"),
+                End::Stop => format!("Garde « {sample} ». Pas de fenêtre à fermer."),
+                _ if h.files > 1 => format!("Garde « {sample} » et {} de plus", format::count(h.files as u64 - 1)),
+                _ => format!("Garde « {sample} »"),
+            };
+            g.text(&h.name, Rect::new(inner.x, line.y + 8.0, inner.w, 22.0), Font::Strong, t.text, Align::Left);
+            g.text(&detail, Rect::new(inner.x, line.y + 29.0, inner.w, 20.0), Font::Small, if again { t.danger } else { t.soft }, Align::Left);
         }
     }
 

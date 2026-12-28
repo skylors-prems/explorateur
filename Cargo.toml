@@ -1,6 +1,6 @@
 [package]
 name = "explorateur"
-version = "2.2.1"
+version = "2.3.0"
 edition = "2024"
 authors = ["skylors"]
 description = "Explorateur de fichiers rapide pour Windows"
@@ -17,6 +17,7 @@ winreg = "0.56"
 [dependencies.windows]
 version = "0.62"
 features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
@@ -33,12 +34,14 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

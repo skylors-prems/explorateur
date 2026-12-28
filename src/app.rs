@@ -774,6 +774,7 @@ impl App {
                 self.menu_programs(ext);
                 self.redraw();
             }
+            Msg::Locks(id, found) => self.locks_found(id, found),
             Msg::Failed(e) => self.toast(&e, '\u{E783}', true),
             Msg::Note(t) => self.toast(&t, '\u{E930}', false),
         }
@@ -952,18 +953,24 @@ impl App {
     }
 
     fn start(&mut self, job: Job, cut: bool) {
+        self.launch(job, cut, false);
+    }
+
+    /// `insist` : laisser Windows s'expliquer avec les fichiers pris par d'autres.
+    pub fn launch(&mut self, job: Job, cut: bool, insist: bool) {
         let dest = match &job {
             Job::Copy { dest, .. } | Job::Move { dest, .. } => Some(dest.clone()),
             _ => None,
         };
         let moved: Vec<PathBuf> = match &job {
             Job::Move { sources, .. } | Job::Recycle(sources) | Job::Erase(sources) => sources.clone(),
-            Job::Exact(pairs) => pairs.iter().map(|p| p.0.clone()).collect(),
+            Job::Exact(pairs) | Job::Rest { pairs, .. } => pairs.iter().map(|p| p.0.clone()).collect(),
             Job::Copy { .. } => Vec::new(),
         };
         self.release(&moved);
         let (id, progress) = self.begin(job.title(), dest, cut);
-        tasks::run_job(&self.out, id, Work::Do(job), self.window, progress);
+        let work = if insist { Work::Insist(job) } else { Work::Do(job) };
+        tasks::run_job(&self.out, id, work, self.window, progress);
     }
 
     /// Cesse de surveiller les dossiers sur le point d'être déplacés ou supprimés.
@@ -1014,11 +1021,13 @@ impl App {
         let Some(at) = self.jobs.iter().position(|j| j.id == id) else { return };
         let job = self.jobs.remove(at);
         let n = outcome.done;
-        if job.cut && outcome.error.is_none() && !outcome.cancelled {
+        if job.cut && outcome.error.is_none() && !outcome.cancelled && outcome.blocked.is_none() {
             shell::clear_clipboard(self.window);
             self.cut.clear();
         }
-        if let Some(e) = &outcome.error {
+        if let Some((paths, retry)) = outcome.blocked {
+            self.show_locks(paths, Some(retry), job.cut);
+        } else if let Some(e) = &outcome.error {
             self.toast(&format!("{} : {e}", job.progress.title), '\u{E783}', true);
         } else if outcome.cancelled {
             self.toast(&format!("{} interrompue", job.progress.title).replace("Renommage interrompue", "Renommage interrompu"), '\u{E711}', false);
@@ -1224,6 +1233,7 @@ impl App {
             OtherPane => self.tab().panes.len() > 1,
             Cut | Copy | Duplicate | Rename | Recycle | Compress | OpenTab | OpenSplit | OpenWith | Extract => some && !in_trash,
             Open | Erase | CopyPath | CopyName | Properties | More | ShowInFolder => some || (dir && matches!(cmd, CopyPath | Properties | More)),
+            Locks => (some || dir) && !in_trash,
             Restore => in_trash && some,
             RestoreAll => in_trash && !pane.list.is_empty(),
             Paste => (dir || self.target.is_some()) && shell::can_paste(),
@@ -1430,6 +1440,13 @@ impl App {
                     paths.extend(self.pane().dir());
                 }
                 shell::properties(self.window, &paths);
+            }
+            Locks => {
+                let mut paths = self.targets();
+                if paths.is_empty() {
+                    paths.extend(self.pane().dir());
+                }
+                self.show_locks(paths, None, false);
             }
             More => {
                 let paths = self.targets();
