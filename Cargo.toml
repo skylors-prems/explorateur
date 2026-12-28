@@ -4,7 +4,7 @@ version = "2.1.1"
 edition = "2024"
 authors = ["skylors"]
 description = "Explorateur de fichiers rapide pour Windows"
-homepage = "https://skylors-prems.github.io/explorateur/"
+homepage = "https://explorateur-app.github.io/"
 repository = "https://github.com/skylors-prems/explorateur"
 license = "MIT"
 

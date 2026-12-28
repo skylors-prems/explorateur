@@ -2,9 +2,9 @@
 
 Un explorateur de fichiers rapide et gratuit pour Windows 10 et 11, écrit en Rust.
 
-**[Le site](https://skylors-prems.github.io/explorateur/)** · **[Télécharger Explorateur-Setup.exe](https://github.com/skylors-prems/explorateur/releases/latest/download/Explorateur-Setup.exe)**
+**[Le site](https://explorateur-app.github.io/)** · **[Télécharger Explorateur-Setup.exe](https://github.com/skylors-prems/explorateur/releases/latest/download/Explorateur-Setup.exe)**
 
-![L'accueil](docs/images/accueil.webp)
+![L'accueil](https://explorateur-app.github.io/images/accueil.webp)
 
 ## Ce qu'il fait
 
