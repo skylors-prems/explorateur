@@ -450,6 +450,9 @@ pub fn properties(owner: HWND, paths: &[PathBuf]) {
 
 /// L'Explorateur d'origine, qui reste installé.
 pub fn windows_explorer(target: &str) {
+    if crate::window::quiet() {
+        return crate::log(&format!("à l'Explorateur Windows : {target}"));
+    }
     let _ = Command::new("explorer.exe").raw_arg(format!("\"{target}\"")).spawn();
 }
 

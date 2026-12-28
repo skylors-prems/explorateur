@@ -5,11 +5,13 @@
 use crate::places::Known;
 use std::io;
 use std::path::{Path, PathBuf};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows::Win32::Storage::Packaging::Appx::{GetCurrentPackageFamilyName, GetPackagesByPackageFamily};
+use windows::Win32::System::Com::{CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoAllowSetForegroundWindow, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::{
-    IShellLinkW, SHCNE_ASSOCCHANGED, SHCNE_CREATE, SHCNE_DELETE, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, ShellLink,
+    AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellLinkW, SHCNE_ASSOCCHANGED, SHCNE_CREATE, SHCNE_DELETE, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, ShellLink,
 };
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, Interface, PWSTR};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
@@ -22,6 +24,7 @@ const OWN: &str = r"Software\Explorateur";
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Explorateur";
 /// Ce que lance Windows+E.
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+const EXE: &str = "explorateur.exe";
 const KINDS: [&str; 2] = ["Directory", "Drive"];
 
 /// Épingles « Explorateur de fichiers » de la barre des tâches et du menu Démarrer.
@@ -44,6 +47,8 @@ pub struct Choices {
 /// Emplacements où l'installation écrit.
 pub struct Spot {
     pub dir: PathBuf,
+    /// Version du Microsoft Store : dossier du relais, hors du paquet.
+    relay: PathBuf,
     appdata: PathBuf,
     desktop: PathBuf,
     /// Placé devant chaque clé du registre : vide, sauf pour les essais.
@@ -68,16 +73,16 @@ impl Spot {
         let var = |name| PathBuf::from(std::env::var_os(name).unwrap_or_default());
         let appdata = var("APPDATA");
         let desktop = Known::Desktop.path().unwrap_or_else(|| var("USERPROFILE").join("Desktop"));
-        Spot { dir: var("LOCALAPPDATA").join(r"Programs\Explorateur"), appdata, desktop, keys: String::new() }
+        Spot { dir: var("LOCALAPPDATA").join(r"Programs\Explorateur"), relay: var("LOCALAPPDATA").join("ExplorateurRelais"), appdata, desktop, keys: String::new() }
     }
 
     /// Installation d'essai, entièrement contenue dans `root` et dans une clé à part.
     fn under(root: &Path, name: &str) -> Spot {
-        Spot { dir: root.join("programme"), appdata: root.join("appdata"), desktop: root.join("bureau"), keys: format!(r"Software\Explorateur-{name}\") }
+        Spot { dir: root.join("programme"), relay: root.join("relais"), appdata: root.join("appdata"), desktop: root.join("bureau"), keys: format!(r"Software\Explorateur-{name}\") }
     }
 
     pub fn exe(&self) -> PathBuf {
-        self.dir.join("explorateur.exe")
+        self.dir.join(EXE)
     }
 
     fn key(&self, path: &str) -> String {
@@ -110,7 +115,7 @@ impl Spot {
     /// Copie le programme à un emplacement stable, avec ses raccourcis et sa désinstallation.
     pub fn install(&self, choices: Choices, step: &mut dyn FnMut(f32, &str)) -> io::Result<()> {
         step(0.1, "Copie du programme");
-        self.put_program()?;
+        put_program(&self.dir)?;
         step(0.45, "Raccourcis");
         let link = self.dir.join("explorateur.lnk");
         make_link(&link, &self.exe())?;
@@ -126,43 +131,12 @@ impl Spot {
         self.declare()?;
         step(0.8, "Ouverture des dossiers");
         if choices.replace {
-            self.register()?;
+            self.register(&self.exe(), "")?;
             self.swap_pins(true)?;
         } else if self.is_active() {
             self.restore()?;
         }
         step(1.0, "Terminé");
-        Ok(())
-    }
-
-    fn put_program(&self) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let exe = self.exe();
-        let current = std::env::current_exe()?;
-        if current.canonicalize().ok() == exe.canonicalize().ok() {
-            return Ok(());
-        }
-        // Copié à côté puis échangé : une coupure laisse l'ancien programme intact.
-        let fresh = self.dir.join("explorateur.nouveau.exe");
-        std::fs::copy(&current, &fresh)?;
-        // La copie n'est plus un fichier « venu d'internet » : le téléchargement a déjà été accepté.
-        let _ = std::fs::remove_file(self.dir.join("explorateur.nouveau.exe:Zone.Identifier"));
-        // Un exe en cours d'utilisation peut être renommé, pas écrasé.
-        let mut old = self.dir.join(OLD[0]);
-        let had = exe.is_file();
-        if had {
-            let places = OLD.map(|name| self.dir.join(name));
-            let free = places.iter().find(|p| std::fs::remove_file(p).is_ok() || !p.exists());
-            old = free.unwrap_or(&places[0]).clone();
-            std::fs::rename(&exe, &old)?;
-        }
-        std::fs::rename(&fresh, &exe).inspect_err(|_| {
-            if had {
-                let _ = std::fs::rename(&old, &exe);
-            }
-        })?;
-        // Refusé si l'ancien tourne encore : il partira à la prochaine mise à jour.
-        let _ = std::fs::remove_file(&old);
         Ok(())
     }
 
@@ -224,11 +198,11 @@ impl Spot {
         Ok(())
     }
 
-    fn register(&self) -> io::Result<()> {
-        let exe = self.exe();
+    /// Fait ouvrir les dossiers par `exe`, avec `first` devant leur nom.
+    fn register(&self, exe: &Path, first: &str) -> io::Result<()> {
         let classes = self.create(CLASSES)?;
         let own = self.create(OWN)?;
-        let command = format!("\"{}\" \"%1\"", exe.display());
+        let command = format!("\"{}\" {first}\"%1\"", exe.display());
         for kind in KINDS {
             let shell = classes.create_subkey(format!(r"{kind}\shell"))?.0;
             let previous: String = shell.get_value("").unwrap_or_default();
@@ -239,7 +213,7 @@ impl Spot {
             shell.set_value("", &"open")?;
         }
         let key = classes.create_subkey(format!(r"{WIN_E}\shell\opennewwindow\command"))?.0;
-        key.set_value("", &format!("\"{}\"", exe.display()))?;
+        key.set_value("", &format!("\"{}\" {first}", exe.display()).trim_end())?;
         key.set_value("DelegateExecute", &"")?;
         refresh();
         Ok(())
@@ -297,19 +271,151 @@ impl Spot {
     }
 }
 
+/// Copie le programme ouvert dans `dir`, à la place de l'ancien s'il y en a un.
+fn put_program(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let exe = dir.join(EXE);
+    let current = std::env::current_exe()?;
+    if current.canonicalize().ok() == exe.canonicalize().ok() {
+        return Ok(());
+    }
+    // Copié à côté puis échangé : une coupure laisse l'ancien programme intact.
+    let fresh = dir.join("explorateur.nouveau.exe");
+    std::fs::copy(&current, &fresh)?;
+    // La copie n'est plus un fichier « venu d'internet » : le téléchargement a déjà été accepté.
+    let _ = std::fs::remove_file(dir.join("explorateur.nouveau.exe:Zone.Identifier"));
+    // Un exe en cours d'utilisation peut être renommé, pas écrasé.
+    let mut old = dir.join(OLD[0]);
+    let had = exe.is_file();
+    if had {
+        let places = OLD.map(|name| dir.join(name));
+        let free = places.iter().find(|p| std::fs::remove_file(p).is_ok() || !p.exists());
+        old = free.unwrap_or(&places[0]).clone();
+        std::fs::rename(&exe, &old)?;
+    }
+    std::fs::rename(&fresh, &exe).inspect_err(|_| {
+        if had {
+            let _ = std::fs::rename(&old, &exe);
+        }
+    })?;
+    // Refusé si l'ancien tourne encore : il partira à la prochaine mise à jour.
+    let _ = std::fs::remove_file(&old);
+    Ok(())
+}
+
 pub fn is_active() -> bool {
     Spot::here().is_active()
+}
+
+// ---------------------------------------------------------------- Microsoft Store
+//
+// Windows installe et enlève seul la version du Store, sans la prévenir : si les dossiers lui
+// étaient confiés directement, ils ne s'ouvriraient plus une fois désinstallée. Un relais posé
+// hors du paquet les reçoit donc. Il réveille l'application, ou rend sa place à l'Explorateur
+// Windows si elle n'est plus là.
+
+/// Nom de famille du paquet, si c'est la version du Store qui tourne.
+pub fn store() -> Option<&'static str> {
+    static STORE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let family = STORE.get_or_init(|| {
+        if cfg!(debug_assertions)
+            && let Ok(name) = std::env::var("EXPLORATEUR_MAGASIN")
+        {
+            return Some(name);
+        }
+        let mut len = 0;
+        unsafe {
+            // Hors d'un paquet, Windows répond autre chose que « place insuffisante ».
+            if GetCurrentPackageFamilyName(&mut len, None) != ERROR_INSUFFICIENT_BUFFER {
+                return None;
+            }
+            let mut name = vec![0u16; len as usize];
+            let read = GetCurrentPackageFamilyName(&mut len, Some(PWSTR(name.as_mut_ptr())));
+            (read == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&name).trim_end_matches('\0').to_owned())
+        }
+    });
+    family.as_deref()
+}
+
+/// Ce paquet est-il encore installé ? En cas de doute, oui.
+fn is_there(family: &str) -> bool {
+    let (mut count, mut len) = (0, 0);
+    let answer = unsafe { GetPackagesByPackageFamily(&HSTRING::from(family), &mut count, None, &mut len, None) };
+    answer != ERROR_SUCCESS || count > 0
+}
+
+/// Ouvre l'application du Store sur `target`.
+fn wake_store(family: &str, target: Option<&Path>) -> windows::core::Result<()> {
+    crate::images::start_com();
+    let args = target.map_or(String::new(), |p| format!("\"{}\"", p.display()));
+    unsafe {
+        let manager: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
+        let _ = CoAllowSetForegroundWindow(&manager, None);
+        manager.ActivateApplication(&HSTRING::from(format!("{family}!Explorateur")), &HSTRING::from(args), AO_NONE)?;
+    }
+    Ok(())
+}
+
+/// Travail du relais. `false` : c'est à l'Explorateur Windows d'ouvrir.
+pub fn relay(family: &str, target: Option<&Path>) -> bool {
+    if is_there(family) {
+        return wake_store(family, target).inspect_err(|e| crate::log(&format!("version du Store : {e}"))).is_ok();
+    }
+    if let Err(e) = Spot::here().retire_relay() {
+        crate::log(&format!("relais : {e}"));
+    }
+    false
+}
+
+impl Spot {
+    fn enable_relay(&self, family: &str) -> io::Result<()> {
+        put_program(&self.relay)?;
+        self.register(&self.relay.join(EXE), &format!("--relais {family} "))
+    }
+
+    /// Tout remettre comme avant, et enlever le relais.
+    fn retire_relay(&self) -> io::Result<()> {
+        self.restore()?;
+        ignore_missing(RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(self.key(OWN)))?;
+        for name in OLD {
+            let _ = std::fs::remove_file(self.relay.join(name));
+        }
+        let exe = self.relay.join(EXE);
+        if std::fs::remove_file(&exe).is_err() && exe.is_file() {
+            return erase_later(&exe, &self.relay);
+        }
+        let _ = std::fs::remove_dir(&self.relay);
+        Ok(())
+    }
+}
+
+/// Après une mise à jour par le Store, le relais suit.
+pub fn renew_relay() {
+    if store().is_none() {
+        return;
+    }
+    let dir = Spot::here().relay;
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    let (Some(old), Ok(me)) = (size(&dir.join(EXE)), std::env::current_exe()) else { return };
+    if Some(old) != size(&me)
+        && let Err(e) = put_program(&dir)
+    {
+        crate::log(&format!("relais : {e}"));
+    }
 }
 
 /// Installe le programme s'il ne l'est pas, puis lui confie l'ouverture des dossiers.
 pub fn enable() -> io::Result<()> {
     let spot = Spot::here();
+    if let Some(family) = store() {
+        return spot.enable_relay(family);
+    }
     let choices = Choices { replace: true, desktop: spot.is_installed() && spot.choices().desktop };
     spot.install(choices, &mut |_, _| {})
 }
 
 pub fn restore() -> io::Result<()> {
-    Spot::here().restore()
+    if store().is_some() { Spot::here().retire_relay() } else { Spot::here().restore() }
 }
 
 fn make_link(at: &Path, exe: &Path) -> io::Result<()> {
@@ -365,6 +471,32 @@ fn refresh() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Version du Store : les dossiers passent par le relais, qui s'efface quand elle disparaît.
+    #[test]
+    fn store_relay_gives_folders_back() {
+        let id = format!("relais-{}", std::process::id());
+        let root = std::env::temp_dir().join(format!("explorateur-{id}"));
+        let spot = Spot::under(&root, &id);
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let read = |path: &str| user.open_subkey(spot.key(path)).and_then(|k| k.get_value::<String, _>("")).ok();
+        spot.create(r"Software\Classes\Directory\shell").unwrap().set_value("", &"autre").unwrap();
+
+        spot.enable_relay("Essai.Explorateur_abc").unwrap();
+        let exe = spot.relay.join(EXE);
+        assert!(spot.is_active() && exe.is_file());
+        assert_eq!(read(r"Software\Classes\Directory\shell\open\command").unwrap(), format!("\"{}\" --relais Essai.Explorateur_abc \"%1\"", exe.display()));
+        assert_eq!(read(&format!(r"{CLASSES}\{WIN_E}\shell\opennewwindow\command")).unwrap(), format!("\"{}\" --relais Essai.Explorateur_abc", exe.display()));
+
+        assert!(!is_there("Essai.Explorateur_8wekyb3d8bbwe"));
+        assert!(is_there("Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy"));
+        spot.retire_relay().unwrap();
+        assert!(!spot.is_active() && !spot.relay.exists());
+        assert_eq!(read(r"Software\Classes\Directory\shell").as_deref(), Some("autre"));
+
+        user.delete_subkey_all(spot.keys.trim_end_matches('\\')).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// Tout se passe dans un dossier temporaire et une clé à part.
     #[test]

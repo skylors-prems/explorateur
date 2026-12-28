@@ -33,6 +33,8 @@ fn main() {
         }
         _ => {}
     }
+    // Relais de la version du Store : `--relais <paquet> [dossier]`.
+    let relay = (first == "--relais" && args.len() > 1).then(|| args.drain(..2).nth(1).unwrap_or_default().to_string_lossy().into_owned());
     let extra = first == "--fenetre";
     if extra {
         args.remove(0);
@@ -56,6 +58,14 @@ fn main() {
     let turn = Turn::take();
     let wanted = path.clone().or_else(|| start.as_ref().map(|p| p.encode().into()));
     if !extra && window::hand_over(wanted.as_deref()) {
+        return;
+    }
+    if let Some(family) = relay {
+        // L'application du Store prend son tour elle-même.
+        drop(turn);
+        if !integration::relay(&family, wanted.as_deref()) {
+            shell::windows_explorer(&raw);
+        }
         return;
     }
     let file = path.clone().filter(|p| p.is_file());

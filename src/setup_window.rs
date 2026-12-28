@@ -5,7 +5,7 @@ use crate::integration::Spot;
 use crate::setup::{Ask, SIZE, Setup};
 use crate::ui::Cursor;
 use crate::wake::{WM_WAKE, Waker};
-use crate::window::{apply_theme, cloak, held, icon, point};
+use crate::window::{apply_theme, cloak, held, icon, point, quiet};
 use std::cell::RefCell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -99,11 +99,6 @@ impl Host {
         let (x, y) = point(l);
         (x as f32 / self.scale, y as f32 / self.scale)
     }
-}
-
-/// Essais : hors de l'écran, sans bouton dans la barre des tâches ni prise du clavier.
-fn quiet() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("EXPLORATEUR_ESSAI").is_some()
 }
 
 fn place(h: HWND, scale: f32) {

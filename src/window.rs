@@ -31,7 +31,16 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-const CLASS: PCWSTR = w!("ExplorateurFenetre");
+/// Essais : hors de l'écran, sans bouton dans la barre des tâches ni prise du clavier, et
+/// sans jamais parler à l'explorateur ouvert par l'utilisateur.
+pub fn quiet() -> bool {
+    cfg!(debug_assertions) && (std::env::var_os("EXPLORATEUR_ESSAI").is_some() || crate::integration::store().is_some_and(|name| name.contains("Essai")))
+}
+
+fn class() -> PCWSTR {
+    if quiet() { w!("ExplorateurEssai") } else { w!("ExplorateurFenetre") }
+}
+
 /// Marque des messages envoyés par une autre instance.
 const OPEN: usize = 0x4558_504C;
 const TICK: usize = 1;
@@ -833,7 +842,7 @@ fn other_window() -> Option<HWND> {
     let mut last = None;
     loop {
         unsafe {
-            let h = FindWindowExW(None, last, CLASS, None).ok()?;
+            let h = FindWindowExW(None, last, class(), None).ok()?;
             let mut hidden = 0u32;
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut hidden).cast(), 4);
             // Les fenêtres des autres bureaux virtuels sont masquées par Windows.
@@ -864,7 +873,7 @@ pub fn hand_over(path: Option<&Path>) -> bool {
 /// Une copie en cours se termine d'abord : la fenêtre se cache et finit son travail.
 pub fn close_all(limit: Duration) -> bool {
     let end = Instant::now() + limit;
-    let find = |after| unsafe { FindWindowExW(None, after, CLASS, None).ok() };
+    let find = |after| unsafe { FindWindowExW(None, after, class(), None).ok() };
     let mut last = None;
     while let Some(h) = find(last) {
         unsafe {
@@ -924,17 +933,17 @@ pub fn run(start: Option<Place>, select: Option<PathBuf>, extra: bool, turn: Tur
         shell::dark_menus();
         let s = Settings::load();
         let module = GetModuleHandleW(None)?;
-        let class = WNDCLASSEXW {
+        let look = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(procedure),
             hInstance: module.into(),
             hIcon: icon(GetSystemMetrics(SM_CXICON)),
             hIconSm: icon(GetSystemMetrics(SM_CXSMICON)),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: CLASS,
+            lpszClassName: class(),
             ..Default::default()
         };
-        if RegisterClassExW(&class) == 0 {
+        if RegisterClassExW(&look) == 0 {
             return Err(windows::core::Error::from_thread());
         }
         let known = s.window.filter(|w| w[2] >= 300 && w[3] >= 200);
@@ -943,13 +952,12 @@ pub fn run(start: Option<Place>, select: Option<PathBuf>, extra: bool, turn: Tur
             at[0] += 36;
             at[1] += 36;
         }
-        // Essais : hors de l'écran, sans bouton dans la barre des tâches ni prise du clavier.
-        let quiet = cfg!(debug_assertions) && std::env::var_os("EXPLORATEUR_ESSAI").is_some();
+        let quiet = quiet();
         if quiet {
             (at[0], at[1]) = (-9000, -9000);
         }
         let look = if quiet { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) };
-        let h = CreateWindowExW(look, CLASS, w!("Explorateur"), WS_OVERLAPPEDWINDOW, at[0], at[1], at[2], at[3], None, None, Some(module.into()), None)?;
+        let h = CreateWindowExW(look, class(), w!("Explorateur"), WS_OVERLAPPEDWINDOW, at[0], at[1], at[2], at[3], None, None, Some(module.into()), None)?;
         // Dès maintenant, les autres démarrages trouvent cette fenêtre.
         drop(turn);
 
@@ -987,6 +995,7 @@ pub fn run(start: Option<Place>, select: Option<PathBuf>, extra: bool, turn: Tur
         let _ = UpdateWindow(h);
         cloak(h, false);
         drop(ready);
+        std::thread::spawn(crate::integration::renew_relay);
         if !quiet {
             let _ = SetForegroundWindow(h);
         }
