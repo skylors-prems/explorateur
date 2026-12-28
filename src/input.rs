@@ -5,7 +5,7 @@ use crate::cmd::{Cmd, Place};
 use crate::field::{Field, Mods, Reply};
 use crate::gfx::{Font, Gfx, Rect};
 use crate::layout::Layout;
-use crate::listing::{Sort, fold, fold_wide};
+use crate::listing::{fold, fold_wide};
 use crate::ops;
 use crate::over::{Dialog, Over};
 use crate::pane::Pane;
@@ -446,7 +446,7 @@ impl App {
                 self.show_tab(i);
                 self.open_tab_menu(x, y);
             }
-            Act::Header(..) => self.open_view_menu(x, y),
+            Act::Header(..) | Act::Filter(..) => self.open_view_menu(x, y),
             _ => {}
         }
         self.redraw();
@@ -482,10 +482,13 @@ impl App {
                     if l.sort == sort {
                         l.ascending = !l.ascending;
                     } else {
-                        l.sort = sort;
-                        l.ascending = matches!(sort, Sort::Name | Sort::Kind);
+                        l.sort_by(sort);
                     }
                 });
+            }
+            Act::Filter(p, sort) => {
+                self.tabs[self.tab].active = p;
+                self.open_filter_menu(sort);
             }
             Act::Chip(n) => self.press_chip(n),
             Act::MenuItem(level, i) => self.press_menu(level, i),

@@ -143,14 +143,29 @@ impl App {
         let mut left = r.inset(8.0, 0.0);
         let column = |app: &mut App, g: &mut Gfx, area: Rect, label: &str, sort: Option<Sort>, edge: Option<usize>, right: bool| {
             let on = sort == Some(look.sort);
+            let c = if on { t.text } else { t.soft };
+            let mut inner = area.inset(10.0, 0.0);
             if let Some(s) = sort {
                 let act = Act::Header(p, s);
                 app.ui.zone(area, act.clone());
                 let glow = app.ui.glow(&act, area);
-                g.round(area.inset(1.0, 4.0), 6.0, t.hover.alpha(glow));
+                // Le bouton de filtre apparaît au survol, et reste si le filtre sert.
+                let x = if right { area.x + 6.0 } else { area.right() - 30.0 };
+                let b = Rect::new(x, area.cy() - 11.0, 24.0, 22.0);
+                let (filter, active) = (Act::Filter(p, s), app.tab().panes[p].sieve.on(s));
+                app.ui.zone(b, filter.clone());
+                let near = app.ui.glow(&filter, b);
+                g.round(area.inset(1.0, 4.0), 6.0, t.hover.alpha(glow.max(near)));
+                g.round(b, 6.0, t.press.alpha(near));
+                if active {
+                    g.icon('\u{E71C}', b.cx(), b.cy(), Font::IconSmall, t.accent);
+                } else if glow.max(near) > 0.0 {
+                    g.icon('\u{E70D}', b.cx(), b.cy(), Font::IconTiny, t.soft.mix(t.text, near).alpha(glow.max(near)));
+                }
+                if !right && (active || glow.max(near) > 0.0) {
+                    inner.w -= 22.0;
+                }
             }
-            let c = if on { t.text } else { t.soft };
-            let mut inner = area.inset(10.0, 0.0);
             if on {
                 let w = g.width(label, Font::SmallStrong);
                 let glyph = if look.ascending { '\u{E70E}' } else { '\u{E70D}' };
@@ -221,6 +236,9 @@ impl App {
                 } else {
                     self.paint_empty(g, body, '\u{E721}', "Aucun résultat", "Élargis la recherche avec « Partout », ou retire un filtre.");
                 }
+            } else if !pane.sieve.is_empty() && !pane.list.is_empty() {
+                let b = self.paint_empty(g, body, '\u{E71C}', "Rien avec ce filtre", "Aucun élément ne correspond aux cases cochées.");
+                self.ui.button(g, b, Some('\u{E711}'), "Tout afficher", Act::Cmd(Cmd::Unfilter), ButtonTone::Plain);
             } else if pane.place == Place::Trash {
                 self.paint_empty(g, body, '\u{E74D}', "La corbeille est vide", "Ce que tu supprimes arrive ici et peut être restauré.");
             } else {
@@ -290,8 +308,7 @@ impl App {
             // Le tri par taille a besoin de tous les dossiers, pas seulement de ceux qu'on voit.
             if self.tab().panes[p].look.sort == Sort::Size && self.tab().panes[p].search.is_none() {
                 let pane = &self.tab().panes[p];
-                let all = (0..pane.order.len()).take_while(|&i| pane.item(i).is_some_and(Item::is_dir));
-                dirs = all.filter(|&i| pane.item(i).is_some_and(|x| !x.link && !x.remote())).filter_map(|i| pane.path(i)).collect();
+                dirs = (0..pane.order.len()).filter(|&i| pane.item(i).is_some_and(|x| x.is_dir() && !x.link && !x.remote())).filter_map(|i| pane.path(i)).collect();
             }
             self.want_weights(dirs);
         }
@@ -396,7 +413,7 @@ impl App {
         }
         if cols.kind > 0.0 {
             let a = r.take_right(cols.kind).inset(10.0, 0.0);
-            g.text(&kind_label(&c.item), a, Font::Small, soft, Align::Left);
+            g.text(&c.item.label(), a, Font::Small, soft, Align::Left);
         }
         if cols.date > 0.0 {
             let a = r.take_right(cols.date).inset(10.0, 0.0);
@@ -609,8 +626,8 @@ impl App {
         r.take_top(h + 4.0);
         let size = if item.is_dir() { self.weights.get(&path).map(|w| w.bytes) } else { Some(item.size) };
         let line = match size {
-            Some(s) => format!("{} · {}", kind_label(&item), format::size(s)),
-            None => kind_label(&item).to_string(),
+            Some(s) => format!("{} · {}", item.label(), format::size(s)),
+            None => item.label().to_string(),
         };
         g.text(&line, r.take_top(20.0), Font::Body, t.soft, Align::Left);
         r.take_top(12.0);
@@ -756,17 +773,5 @@ pub fn play_badge(g: &Gfx, x: f32, y: f32, radius: f32) {
         let f = i as f32 / 8.0;
         let px = x - k * 0.6 + f * k * 1.7;
         g.line((px, y - k * (1.0 - f)), (px, y + k * (1.0 - f)), 1.6, rgba(0xffffff, 0.95));
-    }
-}
-
-/// Type lisible : « Image PNG », « Dossier », « Fichier XYZ ».
-pub fn kind_label(item: &Item) -> std::borrow::Cow<'static, str> {
-    if item.is_dir() {
-        return if item.link { "Lien vers un dossier" } else { "Dossier" }.into();
-    }
-    match kind::label(item.ext) {
-        Some(l) => l.into(),
-        None if item.ext == 0 => "Fichier".into(),
-        None => format!("Fichier {}", kind::unpack(item.ext).to_uppercase()).into(),
     }
 }

@@ -48,6 +48,8 @@ pub enum Act {
     Item(usize, usize),
     Empty(usize),
     Header(usize, Sort),
+    /// Bouton de filtre d'une colonne.
+    Filter(usize, Sort),
     HeaderEdge(usize),
     Scroll(Scroller),
     SideEdge,

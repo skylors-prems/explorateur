@@ -4,7 +4,9 @@
 use crate::disk::{self, Buffer, Raw};
 use crate::format;
 use crate::kind::{self, Kind};
+use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::LPARAM;
@@ -35,6 +37,18 @@ impl Item {
         self.attrs & (disk::HIDDEN | disk::SYSTEM) != 0
     }
 
+    /// Type, tel qu'il est écrit dans la colonne.
+    pub fn label(&self) -> Cow<'static, str> {
+        if self.is_dir() {
+            return if self.link { "Lien vers un dossier" } else { "Dossier" }.into();
+        }
+        match kind::label(self.ext) {
+            Some(l) => l.into(),
+            None if self.ext == 0 => "Fichier".into(),
+            None => format!("Fichier {}", kind::unpack(self.ext).to_uppercase()).into(),
+        }
+    }
+
     /// Contenu en ligne : ne pas le lire sans que l'utilisateur le demande.
     pub fn remote(&self) -> bool {
         self.attrs & disk::REMOTE != 0
@@ -48,6 +62,126 @@ pub enum Sort {
     Date,
     Kind,
     Size,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Name, Sort::Date, Sort::Kind, Sort::Size];
+}
+
+/// Tranches de dates : aujourd'hui, hier, puis en jours avant aujourd'hui.
+const DAYS: [i64; 5] = [0, 1, 6, 29, 364];
+const DATES: [&str; 6] = ["Aujourd'hui", "Hier", "Ces 7 derniers jours", "Ces 30 derniers jours", "Cette année", "Plus ancien"];
+const SIZES: [&str; 6] = ["Plus de 1 Go", "De 100 Mo à 1 Go", "De 1 à 100 Mo", "Moins de 1 Mo", "Vides", "Dossiers"];
+const LETTERS: [&str; 5] = ["0 – 9 et symboles", "A – H", "I – P", "Q – Z", "Autres alphabets"];
+
+/// Range les éléments par tranches de date, de taille, de nom ou de type.
+pub struct Slots {
+    days: [i64; 5],
+}
+
+impl Slots {
+    pub fn new(now: i64) -> Slots {
+        Slots { days: DAYS.map(|d| format::days_ago(now, d)) }
+    }
+
+    pub fn date(&self, it: &Item) -> usize {
+        self.days.iter().position(|&l| it.modified >= l).unwrap_or(5)
+    }
+
+    pub fn size(it: &Item) -> usize {
+        if it.is_dir() {
+            return 5;
+        }
+        [1 << 30, 100 << 20, 1 << 20, 1].iter().position(|&l| it.size >= l).unwrap_or(4)
+    }
+
+    /// Titre d'une tranche de date ou de taille.
+    pub fn title(sort: Sort, n: usize) -> &'static str {
+        match sort {
+            Sort::Date => DATES[n],
+            Sort::Size => SIZES[n],
+            _ => LETTERS[n],
+        }
+    }
+
+    /// Case où tombe un élément dans le filtre de la colonne `sort`.
+    fn key(&self, sort: Sort, it: &Item, name: &[u16]) -> u64 {
+        match sort {
+            Sort::Date => self.date(it) as u64,
+            Sort::Size => Self::size(it) as u64,
+            Sort::Kind => {
+                let mut h = DefaultHasher::new();
+                it.label().hash(&mut h);
+                h.finish()
+            }
+            Sort::Name => match fold(first_char(name)) {
+                'a'..='h' => 1,
+                'i'..='p' => 2,
+                'q'..='z' => 3,
+                c if c.is_alphabetic() => 4,
+                _ => 0,
+            },
+        }
+    }
+}
+
+pub fn first_char(name: &[u16]) -> char {
+    char::decode_utf16(name.iter().copied()).next().and_then(Result::ok).unwrap_or(' ')
+}
+
+/// Cases cochées sous les titres des colonnes. Une colonne sans case cochée laisse tout passer.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Sieve([Vec<u64>; 4]);
+
+impl Sieve {
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Vec::is_empty)
+    }
+
+    pub fn on(&self, sort: Sort) -> bool {
+        !self.0[sort as usize].is_empty()
+    }
+
+    pub fn has(&self, sort: Sort, key: u64) -> bool {
+        self.0[sort as usize].contains(&key)
+    }
+
+    /// Coche ou décoche une case ; `None` décoche toute la colonne.
+    pub fn flip(&mut self, sort: Sort, key: Option<u64>) {
+        let keys = &mut self.0[sort as usize];
+        match key.map(|k| (k, keys.iter().position(|&x| x == k))) {
+            None => keys.clear(),
+            Some((_, Some(i))) => drop(keys.remove(i)),
+            Some((k, None)) => keys.push(k),
+        }
+    }
+
+    fn keeps(&self, slots: &Slots, it: &Item, name: &[u16]) -> bool {
+        Sort::ALL.iter().all(|&s| !self.on(s) || self.has(s, slots.key(s, it, name)))
+    }
+}
+
+/// Une case proposée sous un titre de colonne.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Choice {
+    pub key: u64,
+    pub label: Cow<'static, str>,
+    pub count: usize,
+    pub ext: u64,
+    pub kind: Kind,
+    /// Un élément de cette case, dont l'icône sert de modèle.
+    pub sample: usize,
+}
+
+/// Ce qu'il faut montrer, et dans quel ordre.
+pub struct Plan<'a> {
+    pub sort: Sort,
+    pub ascending: bool,
+    /// Dossiers et fichiers mélangés, au lieu des dossiers en premier.
+    pub mixed: bool,
+    pub hidden: bool,
+    pub query: &'a Query,
+    pub sieve: &'a Sieve,
 }
 
 #[derive(Default)]
@@ -158,12 +292,40 @@ impl Listing {
         }
     }
 
-    /// Éléments retenus par `query`, dans l'ordre d'affichage.
-    pub fn arrange(&self, sort: Sort, ascending: bool, hidden: bool, query: &Query, sizes: &dyn Fn(usize) -> Option<u64>) -> Vec<u32> {
+    /// Cases à proposer pour une colonne, avec le nombre d'éléments de chacune.
+    pub fn choices(&self, sort: Sort, hidden: bool, query: &Query) -> Vec<Choice> {
+        let slots = Slots::new(format::now());
+        let mut all: Vec<Choice> = Vec::new();
+        for (i, it) in self.items.iter().enumerate() {
+            let name = self.name(i);
+            if (it.hidden() && !hidden) || !query.matches(name, it) {
+                continue;
+            }
+            let key = slots.key(sort, it, name);
+            match all.iter_mut().find(|c| c.key == key) {
+                Some(c) => c.count += 1,
+                None => {
+                    let label = if sort == Sort::Kind { it.label() } else { Slots::title(sort, key as usize).into() };
+                    all.push(Choice { key, label, count: 1, ext: it.ext, kind: it.kind, sample: i });
+                }
+            }
+        }
+        if sort == Sort::Kind {
+            all.sort_by_cached_key(|c| (c.kind != Kind::Folder, fold_str(&c.label)));
+        } else {
+            all.sort_by_key(|c| c.key);
+        }
+        all
+    }
+
+    /// Éléments retenus, dans l'ordre d'affichage.
+    pub fn arrange(&self, plan: &Plan, sizes: &dyn Fn(usize) -> Option<u64>) -> Vec<u32> {
+        let Plan { sort, ascending, mixed, hidden, query, sieve } = *plan;
+        let slots = (!sieve.is_empty()).then(|| Slots::new(format::now()));
         let mut order: Vec<u32> = (0..self.items.len() as u32)
             .filter(|&i| {
-                let it = &self.items[i as usize];
-                (hidden || !it.hidden()) && query.matches(self.name(i as usize), it)
+                let (it, name) = (&self.items[i as usize], self.name(i as usize));
+                (hidden || !it.hidden()) && query.matches(name, it) && slots.as_ref().is_none_or(|s| sieve.keeps(s, it, name))
             })
             .collect();
         // Les tailles de dossiers sont lues une seule fois : le tri les compare souvent.
@@ -189,8 +351,9 @@ impl Listing {
                 let n = by_name(a, b);
                 if ascending || sort == Sort::Name { n } else { n.reverse() }
             });
-            // Les dossiers restent en haut dans les deux sens.
-            y.is_dir().cmp(&x.is_dir()).then(if ascending { order } else { order.reverse() })
+            let order = if ascending { order } else { order.reverse() };
+            // Sauf s'ils sont mélangés, les dossiers restent en haut dans les deux sens.
+            if mixed { order } else { y.is_dir().cmp(&x.is_dir()).then(order) }
         });
         order
     }
@@ -375,7 +538,46 @@ mod tests {
     }
 
     fn names(l: &Listing, sort: Sort, asc: bool, q: &str) -> Vec<String> {
-        l.arrange(sort, asc, false, &Query::parse(q), &|_| None).iter().map(|&i| l.name_string(i as usize)).collect()
+        shown(l, sort, asc, false, q, &Sieve::default())
+    }
+
+    fn shown(l: &Listing, sort: Sort, ascending: bool, mixed: bool, q: &str, sieve: &Sieve) -> Vec<String> {
+        let plan = Plan { sort, ascending, mixed, hidden: false, query: &Query::parse(q), sieve };
+        l.arrange(&plan, &|_| None).iter().map(|&i| l.name_string(i as usize)).collect()
+    }
+
+    #[test]
+    fn dates_mix_folders_and_files() {
+        // Du plus ancien au plus récent : `modified` suit l'ordre de la liste.
+        let l = list(&[("vieux", true, 0), ("a.txt", false, 1), ("récent", true, 0), ("b.txt", false, 1)]);
+        let none = Sieve::default();
+        assert_eq!(shown(&l, Sort::Date, false, true, "", &none), ["b.txt", "récent", "a.txt", "vieux"]);
+        assert_eq!(shown(&l, Sort::Date, true, true, "", &none), ["vieux", "a.txt", "récent", "b.txt"]);
+        assert_eq!(shown(&l, Sort::Date, false, false, "", &none), ["récent", "vieux", "b.txt", "a.txt"]);
+        assert_eq!(shown(&l, Sort::Name, true, true, "", &none), ["a.txt", "b.txt", "récent", "vieux"]);
+    }
+
+    #[test]
+    fn boxes_under_the_columns() {
+        let l = list(&[("jeu", true, 0), ("a.txt", false, 0), ("photo.jpg", false, 5 << 20), ("vue.jpeg", false, 2 << 30), ("9.txt", false, 9), ("x.zzz", false, 9)]);
+        let q = Query::default();
+        let labels = |s| l.choices(s, false, &q).iter().map(|c| format!("{} {}", c.label, c.count)).collect::<Vec<_>>();
+        assert_eq!(labels(Sort::Kind), ["Dossier 1", "Fichier ZZZ 1", "Image JPEG 2", "Texte 2"]);
+        assert_eq!(labels(Sort::Size), ["Plus de 1 Go 1", "De 1 à 100 Mo 1", "Moins de 1 Mo 2", "Vides 1", "Dossiers 1"]);
+        assert_eq!(labels(Sort::Name), ["0 – 9 et symboles 1", "A – H 1", "I – P 2", "Q – Z 2"]);
+        assert_eq!(labels(Sort::Date), ["Plus ancien 6"]);
+        let kinds = l.choices(Sort::Kind, false, &q);
+        let mut s = Sieve::default();
+        s.flip(Sort::Kind, Some(kinds[2].key));
+        assert_eq!(shown(&l, Sort::Name, true, false, "", &s), ["photo.jpg", "vue.jpeg"]);
+        s.flip(Sort::Kind, Some(kinds[3].key));
+        assert_eq!(shown(&l, Sort::Name, true, false, "", &s).len(), 4);
+        // Deux colonnes : il faut passer les deux.
+        s.flip(Sort::Size, Some(3));
+        assert_eq!(shown(&l, Sort::Name, true, false, "", &s), ["9.txt"]);
+        s.flip(Sort::Size, Some(3));
+        s.flip(Sort::Kind, None);
+        assert!(s.is_empty() && shown(&l, Sort::Name, true, false, "", &s).len() == 6);
     }
 
     #[test]

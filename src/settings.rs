@@ -1,10 +1,11 @@
 //! Réglages gardés d'une fois sur l'autre, dans un simple fichier texte.
 
 use crate::listing::Sort;
-use crate::places::same;
+use crate::places::{Known, same};
 use crate::theme::Mode;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
@@ -34,25 +35,42 @@ pub struct Look {
     pub sort: Sort,
     pub ascending: bool,
     pub grouped: bool,
+    /// Dossiers et fichiers mélangés, au lieu des dossiers en premier.
+    pub mixed: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { view: View::Details, sort: Sort::Name, ascending: true, grouped: false }
+        Look { view: View::Details, sort: Sort::Name, ascending: true, grouped: false, mixed: false }
     }
 }
 
-const SORTS: [Sort; 4] = [Sort::Name, Sort::Date, Sort::Kind, Sort::Size];
-
 impl Look {
     fn encode(&self) -> String {
-        format!("{},{},{},{}", self.view as u8, self.sort as u8, self.ascending as u8, self.grouped as u8)
+        format!("{},{},{},{},{}", self.view as u8, self.sort as u8, self.ascending as u8, self.grouped as u8, self.mixed as u8)
     }
 
     fn decode(text: &str) -> Option<Look> {
         let n: Vec<usize> = text.split(',').filter_map(|p| p.parse().ok()).collect();
-        let [view, sort, ascending, grouped] = n[..] else { return None };
-        Some(Look { view: *View::ALL.get(view)?, sort: *SORTS.get(sort)?, ascending: ascending != 0, grouped: grouped != 0 })
+        let [view, sort, ascending, grouped, ref rest @ ..] = n[..] else { return None };
+        let sort = *Sort::ALL.get(sort)?;
+        // Réglages d'avant le mélange : comme un tri choisi aujourd'hui.
+        let mixed = rest.first().map_or(sort == Sort::Date, |m| *m != 0);
+        Some(Look { view: *View::ALL.get(view)?, sort, ascending: ascending != 0, grouped: grouped != 0, mixed })
+    }
+
+    /// Trie selon une autre colonne, dans le sens le plus utile.
+    pub fn sort_by(&mut self, sort: Sort) {
+        self.sort = sort;
+        // Les plus récents et les plus gros d'abord : c'est ce qu'on cherche.
+        self.ascending = matches!(sort, Sort::Name | Sort::Kind);
+        // Le plus récent est le plus récent, dossier ou fichier.
+        self.mixed = sort == Sort::Date;
+    }
+
+    /// Mélange réellement appliqué : la galerie et les groupes de taille séparent toujours les dossiers.
+    pub fn mixes(&self) -> bool {
+        self.mixed && self.view != View::Gallery && !(self.grouped && self.sort == Sort::Size)
     }
 }
 
@@ -251,12 +269,22 @@ impl Settings {
     }
 
     pub fn look_of(&self, dir: &Path) -> Look {
-        self.looks.iter().rev().find(|(p, _)| same(p, dir)).map_or(self.look, |l| l.1)
+        self.looks.iter().rev().find(|(p, _)| same(p, dir)).map_or_else(|| self.usual(dir), |l| l.1)
+    }
+
+    /// Présentation d'un dossier jamais réglé. Dans Téléchargements, le dernier arrivé est en haut.
+    fn usual(&self, dir: &Path) -> Look {
+        static DOWNLOADS: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let mut look = self.look;
+        if DOWNLOADS.get_or_init(|| Known::Downloads.path()).as_ref().is_some_and(|d| same(d, dir)) {
+            look.sort_by(Sort::Date);
+        }
+        look
     }
 
     pub fn set_look(&mut self, dir: &Path, look: Look) {
         self.looks.retain(|(p, _)| !same(p, dir));
-        if look != self.look {
+        if look != self.usual(dir) {
             self.looks.push((dir.to_path_buf(), look));
         }
         if self.looks.len() > MAX_LOOKS {
@@ -302,7 +330,7 @@ mod tests {
     #[test]
     fn round_trip_and_bad_values() {
         let mut s = Settings { mode: Mode::Light, zoom: 200.0, window: Some([-8, 4, 900, 700]), ..Default::default() };
-        let look = Look { view: View::Gallery, sort: Sort::Size, ascending: false, grouped: true };
+        let look = Look { view: View::Gallery, sort: Sort::Size, ascending: false, grouped: true, mixed: true };
         s.set_look(Path::new("D:\\Été"), look);
         s.pins.push("D:\\a=b".into());
         s.set_color(Path::new("D:\\Été"), Some(0xff0000));
@@ -312,6 +340,14 @@ mod tests {
         // Des réglages d'avant l'option : elle suit la présence de Claude Code.
         assert!(Settings::parse("zoom=200\n", || true).claude && !Settings::parse("zoom=200\n", || false).claude);
         assert_eq!(s.look_of(Path::new("d:\\été\\")).view, View::Gallery);
+        // Avant le mélange : un dossier trié par date l'adopte, un autre non.
+        assert_eq!([Look::decode("0,1,0,0"), Look::decode("0,0,1,0")].map(|l| l.unwrap().mixed), [true, false]);
+        // Téléchargements : le plus récent en haut, et un autre choix est retenu.
+        if let Some(d) = Known::Downloads.path() {
+            assert_eq!((s.look_of(&d).sort, s.look_of(&d).ascending), (Sort::Date, false));
+            s.set_look(&d, Look::default());
+            assert_eq!(s.look_of(&d), Look::default());
+        }
         assert_eq!((s.visits[0].count, s.visits[0].last), (2, 9));
         let odd = Settings::parse("zoom=NaN\nvue=9,9,9,9\nfenetre=1,2\naccent=99\nvolet=1e9\nsans signe\n", || false);
         assert_eq!((odd.zoom, odd.look, odd.window), (148.0, Look::default(), None));

@@ -92,6 +92,8 @@ pub enum Cmd {
     Sort(Sort),
     Flip,
     Group,
+    FoldersFirst,
+    Unfilter,
     Hidden,
     Extensions,
     Preview,
@@ -177,6 +179,8 @@ impl Cmd {
             Sort(crate::listing::Sort::Size) => ("Trier par taille", '\u{E9D9}', ""),
             Flip => ("Inverser l'ordre", '\u{E8CB}', ""),
             Group => ("Grouper", '\u{F168}', "Ctrl+G"),
+            FoldersFirst => ("Dossiers en premier", '\u{E8B7}', ""),
+            Unfilter => ("Enlever le filtre", '\u{E71C}', ""),
             Hidden => ("Fichiers cachés", '\u{E7B3}', "Ctrl+H"),
             Extensions => ("Extensions des fichiers", '\u{E8AC}', ""),
             Preview => ("Volet d'aperçu", '\u{E8A0}', "Alt+P"),
@@ -206,14 +210,14 @@ impl Cmd {
     }
 
     /// Commandes proposées dans la palette.
-    pub const PALETTE: [Cmd; 53] = {
+    pub const PALETTE: [Cmd; 55] = {
         use Cmd::*;
         [
             NewFolder, NewText, Search, SearchAll, Space, Claude, Terminal, Code, Home, Pc, Trash, NewTab, CloseTab,
             CloseOthers, ReopenTab, DuplicateTab, NewWindow, Split, OtherPane, Preview, QuickLook, View(self::View::Details),
             View(self::View::List), View(self::View::Grid), View(self::View::Gallery), Sort(crate::listing::Sort::Name),
             Sort(crate::listing::Sort::Date), Sort(crate::listing::Sort::Kind), Sort(crate::listing::Sort::Size), Flip,
-            Group, Hidden, Extensions, SelectAll, Invert, Copy, Cut, Paste, Duplicate, Rename, Recycle, CopyPath, Compress,
+            Group, FoldersFirst, Unfilter, Hidden, Extensions, SelectAll, Invert, Copy, Cut, Paste, Duplicate, Rename, Recycle, CopyPath, Compress,
             Extract, Undo, Refresh, Address, WindowsExplorer, EmptyTrash, Settings, Shortcuts, FlipTheme, FullScreen,
         ]
     };

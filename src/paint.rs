@@ -781,6 +781,11 @@ impl App {
                 let seen = s.hunt.as_ref().map_or(0, |h| h.seen.load(Ordering::Relaxed));
                 format!("{} · {} examinés", format::plural(n, "résultat", "résultats"), format::count(seen))
             }
+            (Place::Dir(_) | Place::Trash, _) if !pane.sieve.is_empty() => {
+                let hidden = self.s.hidden || pane.place == Place::Trash;
+                let all = pane.list.items.iter().filter(|i| hidden || !i.hidden()).count();
+                format!("{} sur {}", format::count(n as u64), format::items(all))
+            }
             (Place::Dir(_) | Place::Trash, _) => format::items(n),
             (Place::Space(_), _) => match pane.space.as_ref().and_then(|s| s.survey.as_ref().filter(|_| !s.finished)) {
                 Some(s) => format!("Analyse… {} · {} fichiers", format::size(s.bytes.load(Ordering::Relaxed)), format::count(s.files.load(Ordering::Relaxed))),
@@ -798,6 +803,12 @@ impl App {
         let w = g.width(&text, Font::Small) + 20.0;
         let left = r.take_left(w.min(r.w));
         g.text(&text, left, Font::Small, t.soft, Align::Left);
+        // Un filtre oublié ferait croire que des fichiers ont disparu : toujours le dire.
+        if !pane.sieve.is_empty() {
+            let b = r.take_left(crate::ui::Ui::chip_width(g, "Enlever le filtre", true) + 8.0);
+            self.ui.chip(g, b.x, b.cy() - 13.5, "Enlever le filtre", Some(t.accent), Act::Cmd(Cmd::Unfilter), true);
+        }
+        let pane = self.pane();
         if let Some(d) = pane.dir().and_then(|p| self.drive_of(&p).cloned()).filter(|d| d.total > 0 && r.w > 150.0) {
             g.text(&format!("{} libres sur {}", format::size(d.free), d.name), Rect { w: r.w - 12.0, ..r }, Font::Small, t.faint, Align::Right);
         }

@@ -544,7 +544,7 @@ impl App {
                 });
             }
             Place::Trash => {
-                p.look = crate::settings::Look { sort: crate::listing::Sort::Date, ascending: false, ..Default::default() };
+                p.look = crate::settings::Look { sort: crate::listing::Sort::Date, ascending: false, mixed: true, ..Default::default() };
                 tasks::load_trash(&self.out, visit);
                 self.settle(Duration::from_millis(14), |a| a.pane().loading.is_none());
             }
@@ -830,6 +830,7 @@ impl App {
             Some(s) => s.field.select_all(),
             None => {
                 let folder = matches!(pane.place, Place::Dir(_)).then(|| std::mem::take(&mut pane.list));
+                pane.sieve = Default::default();
                 pane.search = Some(Search { everywhere: everywhere || folder.is_none(), folder, ..Default::default() });
                 // Rien à chercher encore : garder le contenu du dossier sous les yeux.
                 self.blank_search();
@@ -860,6 +861,7 @@ impl App {
         if let Some(s) = pane.search.take() {
             let picked = pane.selected_paths();
             let here = pane.dir();
+            pane.sieve = Default::default();
             pane.wanted = picked.into_iter().filter(|p| p.parent().map(Into::into) == here).collect();
             pane.fill(s.folder.unwrap_or_default(), &self.s, &self.weights, false);
             // Le dossier a pu changer pendant la recherche.
@@ -1226,6 +1228,8 @@ impl App {
             Pin | Unpin => dir || some,
             Color(_) => some,
             View(_) | Sort(_) | Flip | Group => pane.is_list(),
+            FoldersFirst => pane.is_list() && pane.look.view != crate::settings::View::Gallery,
+            Unfilter => !pane.sieve.is_empty(),
             QuickLook => pane.focus.is_some(),
             Claude => self.s.claude,
             Code => shell::has_code(),
@@ -1434,13 +1438,13 @@ impl App {
             View(v) => self.look(|l| l.view = v),
             Sort(s) => self.look(|l| {
                 if l.sort != s {
-                    l.sort = s;
-                    // Les plus récents et les plus gros d'abord : c'est ce qu'on cherche.
-                    l.ascending = matches!(s, crate::listing::Sort::Name | crate::listing::Sort::Kind);
+                    l.sort_by(s);
                 }
             }),
             Flip => self.look(|l| l.ascending = !l.ascending),
             Group => self.look(|l| l.grouped = !l.grouped),
+            FoldersFirst => self.look(|l| l.mixed = !l.mixed),
+            Unfilter => self.sift(|s| *s = Default::default()),
             Hidden => {
                 self.s.hidden = !self.s.hidden;
                 self.rearrange_all();
@@ -1556,6 +1560,16 @@ impl App {
             t.active = 1;
             self.load(self.tab, 1, false);
         }
+        self.redraw();
+    }
+
+    /// Change le filtre des colonnes du volet actif.
+    pub fn sift(&mut self, change: impl FnOnce(&mut crate::listing::Sieve)) {
+        let (s, weights) = (&self.s, &self.weights);
+        let t = &mut self.tabs[self.tab];
+        let pane = &mut t.panes[t.active];
+        change(&mut pane.sieve);
+        pane.arrange(s, weights);
         self.redraw();
     }
 

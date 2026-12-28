@@ -8,7 +8,8 @@ use crate::format;
 use crate::gfx::{Align, Color, Font, Gfx, Rect, Shade, rgb, rgba};
 use crate::integration;
 use crate::kind::Kind;
-use crate::listing::{Sort, fold_str};
+use crate::images::Key;
+use crate::listing::{Choice, Sort, fold_str};
 use crate::ops::{self, Clash};
 use crate::paint::{BAR_ITEM, BAR_MORE, BAR_NEW, BAR_VIEW, Look, item_icon};
 use crate::places::same;
@@ -29,8 +30,11 @@ pub enum Do {
     Tab(usize),
 }
 
+#[derive(Clone)]
 pub enum Entry {
     Line,
+    /// Case à cocher du filtre d'une colonne ; sans choix, « Tout afficher ». Le menu reste ouvert.
+    Check { sort: Sort, choice: Option<Choice>, sample: PathBuf, on: bool },
     Do { what: Do, label: String, glyph: char, keys: &'static str, on: bool },
     Sub { label: &'static str, glyph: char, entries: Vec<Entry> },
     /// Rangée de couleurs de dossier.
@@ -200,6 +204,7 @@ impl App {
             Cmd::View(v) => look.view == v,
             Cmd::Sort(s) => look.sort == s,
             Cmd::Group => look.grouped,
+            Cmd::FoldersFirst => !look.mixed,
             Cmd::Hidden => self.s.hidden,
             Cmd::Extensions => self.s.extensions,
             Cmd::Preview => self.s.preview,
@@ -361,8 +366,47 @@ impl App {
     fn sort_entries(&self) -> Vec<Entry> {
         let mut e: Vec<Entry> = [Sort::Name, Sort::Date, Sort::Kind, Sort::Size].iter().map(|s| self.entry(Cmd::Sort(*s))).collect();
         e.push(Entry::Line);
-        e.extend([Cmd::Flip, Cmd::Group].map(|c| self.entry(c)));
+        e.extend(self.entries(&[&[Cmd::Flip, Cmd::Group, Cmd::FoldersFirst]]));
+        e.push(Entry::Line);
+        e.push(Entry::Sub { label: "Filtrer par type", glyph: '\u{E71C}', entries: self.filter_entries(Sort::Kind) });
         e
+    }
+
+    /// Cases d'une colonne : ce que le dossier contient, avec les comptes.
+    fn filter_entries(&self, sort: Sort) -> Vec<Entry> {
+        let pane = self.pane();
+        let hidden = self.s.hidden || pane.place == Place::Trash;
+        let mut e = vec![Entry::Check { sort, choice: None, sample: PathBuf::new(), on: !pane.sieve.on(sort) }, Entry::Line];
+        let choices = pane.list.choices(sort, hidden, &pane.filter);
+        e.extend(choices.into_iter().map(|c| Entry::Check { sort, on: pane.sieve.has(sort, c.key), sample: pane.source(c.sample), choice: Some(c) }));
+        e
+    }
+
+    /// Menu du petit bouton d'un titre de colonne.
+    pub fn open_filter_menu(&mut self, sort: Sort) {
+        let r = self.ui.hot_rect();
+        let e = self.filter_entries(sort);
+        self.open_menu(e, r.x - 12.0, r.bottom() + 6.0);
+        if let Some(m) = self.menus.first_mut() {
+            m.long = true;
+        }
+    }
+
+    /// Coche une case ; les menus ouverts suivent.
+    fn check(&mut self, sort: Sort, key: Option<u64>) {
+        fn follow(entries: &mut [Entry], sieve: &crate::listing::Sieve) {
+            for e in entries {
+                match e {
+                    Entry::Check { sort, choice: Some(c), on, .. } => *on = sieve.has(*sort, c.key),
+                    Entry::Check { sort, choice: None, on, .. } => *on = !sieve.on(*sort),
+                    Entry::Sub { entries, .. } => follow(entries, sieve),
+                    _ => {}
+                }
+            }
+        }
+        self.sift(|s| s.flip(sort, key));
+        let sieve = self.pane().sieve.clone();
+        self.menus.iter_mut().for_each(|m| follow(&mut m.entries, &sieve));
     }
 
     pub fn open_view_menu(&mut self, x: f32, y: f32) {
@@ -472,6 +516,10 @@ impl App {
                 self.target = None;
             }
             Some(Entry::Sub { .. }) => self.open_sub(level, i),
+            Some(Entry::Check { sort, choice, .. }) => {
+                let (sort, key) = (*sort, choice.as_ref().map(|c| c.key));
+                self.check(sort, key);
+            }
             _ => {}
         }
     }
@@ -497,15 +545,7 @@ impl App {
         let y = self.entry_rect(level, i).y - 6.0;
         let entries = match &self.menus[level].entries[i] {
             Entry::Sub { label: "Ouvrir avec", .. } => self.program_entries(programs.unwrap_or(0)),
-            Entry::Sub { entries, .. } => entries
-                .iter()
-                .map(|e| match e {
-                    Entry::Do { what, label, glyph, keys, on } => {
-                        Entry::Do { what: what.clone(), label: label.clone(), glyph: *glyph, keys, on: *on }
-                    }
-                    _ => Entry::Line,
-                })
-                .collect(),
+            Entry::Sub { entries, .. } => entries.clone(),
             _ => return,
         };
         self.push_menu(entries, (r.right() - 2.0, y), r.w, i);
@@ -583,8 +623,12 @@ impl App {
                     g.width(label, Font::Body).min(330.0) + 60.0 + if keys.is_empty() { 0.0 } else { g.width(keys, Font::Caption) + 26.0 }
                 }
                 Entry::Sub { label, .. } => g.width(label, Font::Body) + 90.0,
+                Entry::Check { choice: Some(c), sort, .. } => {
+                    let icon = if *sort == Sort::Kind { 28.0 } else { 0.0 };
+                    g.width(&c.label, Font::Body).min(330.0) + icon + 100.0
+                }
                 Entry::Colors => 10.0 * 25.0 + 30.0,
-                Entry::Line => 0.0,
+                Entry::Line | Entry::Check { .. } => 0.0,
             });
         }
         let whole = m.entries.iter().map(Self::entry_height).sum::<f32>() + 12.0;
@@ -624,6 +668,7 @@ impl App {
         g.outline(r, 11.0, 1.0, t.line);
         let view = r.inset(0.0, 5.0);
         g.push_clip(view);
+        let now = self.ui.now;
         for i in 0..self.menus[level].entries.len() {
             let b = self.entry_rect(level, i).shift(0.0, (v - 1.0) * 8.0);
             if !b.meets(&view) {
@@ -660,6 +705,41 @@ impl App {
                     let (label, glyph, danger) = match e {
                         Entry::Do { label, glyph, what, .. } => (label.as_str(), *glyph, matches!(what, Do::Cmd(Cmd::Erase | Cmd::EmptyTrash))),
                         Entry::Sub { label, glyph, .. } => (*label, *glyph, false),
+                        Entry::Check { choice, sort, sample, on } => {
+                            // La case, l'icône du type, le nom et le nombre d'éléments.
+                            let square = Rect::new(icon.x, icon.cy() - 8.0, 16.0, 16.0);
+                            if *on {
+                                g.round(square, 4.5, t.accent);
+                                g.icon('\u{E73E}', square.cx(), square.cy(), Font::IconTiny, t.on_accent);
+                            } else {
+                                g.outline(square, 4.5, 1.2, t.soft);
+                            }
+                            let Some(c) = choice else {
+                                g.text("Tout afficher", inner, Font::Body, t.text, Align::Left);
+                                continue;
+                            };
+                            if *sort == Sort::Kind {
+                                let r = g.snap_rect(Rect::new(inner.x, inner.cy() - 9.0, 18.0, 18.0));
+                                let key = Key::Type(c.ext, g.px(r.w));
+                                if c.kind == Kind::Folder {
+                                    g.folder(r, crate::theme::FOLDER, 1.0);
+                                } else if let Some((img, a)) = self.images.get(key, sample, now) {
+                                    if a < 1.0 {
+                                        self.ui.touch(r);
+                                    }
+                                    g.draw(&img[0], r, a * v);
+                                } else {
+                                    g.round(r.inset(3.0, 1.0), 2.5, t.tint(c.kind.color()).alpha(0.3));
+                                }
+                                inner.take_left(28.0);
+                            }
+                            let count = format::count(c.count as u64);
+                            let side = inner.take_right(g.width(&count, Font::Caption) + 4.0);
+                            g.text(&count, side, Font::Caption, t.faint, Align::Right);
+                            inner.take_right(10.0);
+                            g.text(&c.label, inner, Font::Body, t.text, Align::Left);
+                            continue;
+                        }
                         _ => continue,
                     };
                     let c = if danger { t.danger } else { t.text };
@@ -1288,7 +1368,7 @@ impl App {
         let name: Vec<u16> = path.file_name().unwrap_or_default().to_string_lossy().encode_utf16().collect();
         g.text16(&name, Rect { h: 26.0, ..head }, Font::Title, white, Align::Left);
         let size = if item.is_dir() { String::new() } else { format!(" · {}", format::size(item.size)) };
-        let mut info = format!("{}{size} · {} sur {}", crate::views::kind_label(&item), format::count(at as u64 + 1), format::count(n as u64));
+        let mut info = format!("{}{size} · {} sur {}", item.label(), format::count(at as u64 + 1), format::count(n as u64));
         let ready = self.preview.as_ref().is_some_and(|p| p.path == path);
         if let Some(d) = self.preview.as_ref().filter(|_| ready).and_then(|p| p.facts.iter().find(|f| f.0 == "Dimensions")) {
             info += &format!(" · {}", d.1);

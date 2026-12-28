@@ -6,7 +6,7 @@ use crate::format;
 use crate::gfx::Rect;
 use crate::kind::Kind;
 use crate::layout::{Flow, Layout};
-use crate::listing::{Item, Listing, Query, Since, Sort};
+use crate::listing::{Item, Listing, Plan, Query, Sieve, Since, Slots, Sort, first_char};
 use crate::settings::{Look, Settings, View};
 use crate::space::{Map, Survey};
 use crate::tasks::{Hunt, Weight};
@@ -102,6 +102,8 @@ pub struct Pane {
     /// Apparition en fondu après un changement de dossier.
     pub born: f64,
     pub filter: Query,
+    /// Cases cochées sous les titres des colonnes, oubliées en quittant le dossier.
+    pub sieve: Sieve,
     /// Élément à montrer après la prochaine mise en page.
     pub reveal_later: Option<usize>,
     /// Taille du plus gros élément, pour les barres de proportion.
@@ -138,6 +140,7 @@ impl Pane {
             restore: None,
             born: 0.0,
             filter: Query::default(),
+            sieve: Sieve::default(),
             reveal_later: None,
             heaviest: Cell::new(0),
         }
@@ -171,6 +174,7 @@ impl Pane {
         self.watch = None;
         self.stale = None;
         self.error = None;
+        self.sieve = Sieve::default();
         self.wanted.clear();
         self.place = to.place.clone();
         self.restore = Some(to);
@@ -188,8 +192,13 @@ impl Pane {
 
     /// Emplacement réel sur le disque, y compris pour un élément de la corbeille.
     pub fn path(&self, at: usize) -> Option<PathBuf> {
-        let i = *self.order.get(at)? as usize;
-        Some(if self.place == Place::Trash && self.search.is_none() { self.trash.get(i)?.stored.clone() } else { self.list.path(i) })
+        Some(self.source(*self.order.get(at)? as usize))
+    }
+
+    /// Même chose, d'après le rang dans `list`.
+    pub fn source(&self, i: usize) -> PathBuf {
+        let stored = self.trash.get(i).filter(|_| self.place == Place::Trash && self.search.is_none());
+        stored.map_or_else(|| self.list.path(i), |t| t.stored.clone())
     }
 
     /// Remplace le contenu. `keep` : garder défilement et sélection (simple actualisation).
@@ -208,6 +217,11 @@ impl Pane {
         self.count = 0;
         self.ratios.clear();
         self.arrange(s, weights);
+        // Ce qu'on vient de créer ou de demander à voir ne doit pas rester derrière un filtre.
+        if jump && !self.sieve.is_empty() && !self.order.iter().any(|&i| picked.contains(&self.list.path(i as usize))) {
+            self.sieve = Sieve::default();
+            self.arrange(s, weights);
+        }
         if !keep {
             self.focus = None;
             self.scroll = 0.0;
@@ -250,7 +264,9 @@ impl Pane {
             if it.is_dir() { by_weight(i as usize).unwrap_or(0) } else { it.size }
         };
         let hidden = s.hidden || self.place == Place::Trash;
-        self.order = list.arrange(self.look.sort, self.look.ascending, hidden, &self.filter, &by_weight);
+        let Look { sort, ascending, .. } = self.look;
+        let plan = Plan { sort, ascending, mixed: self.look.mixes(), hidden, query: &self.filter, sieve: &self.sieve };
+        self.order = list.arrange(&plan, &by_weight);
         self.heaviest.set(self.order.iter().map(heavy).max().unwrap_or(0));
         if self.look.view == View::Gallery {
             self.order.sort_by_key(|&i| {
@@ -390,21 +406,20 @@ impl Pane {
         if !self.look.grouped && view != View::Gallery {
             return vec![(String::new(), self.order.len())];
         }
-        let now = format::now();
-        let limits = [0, 1, 6, 29, 364].map(|d| format::days_ago(now, d));
+        let slots = Slots::new(format::now());
         let mut last = None;
         for &i in &self.order {
             let it = &self.list.items[i as usize];
-            let key = if it.is_dir() {
+            let key = if it.is_dir() && !self.look.mixes() {
                 (0, 0)
             } else if view == View::Gallery && !self.look.grouped {
                 (if it.kind.is_visual() { 1 } else { 2 }, 0)
             } else {
                 match self.look.sort {
                     Sort::Name => (3, crate::listing::fold(first_char(self.list.name(i as usize))) as u32),
-                    Sort::Date => (4, limits.iter().position(|&l| it.modified >= l).unwrap_or(5) as u32),
+                    Sort::Date => (4, slots.date(it) as u32),
                     Sort::Kind => (5, it.kind as u32),
-                    Sort::Size => (6, [1 << 30, 100 << 20, 1 << 20, 1].iter().position(|&l| it.size >= l).unwrap_or(4) as u32),
+                    Sort::Size => (6, Slots::size(it) as u32),
                 }
             };
             // En galerie, une famille de vignettes ne se mélange pas aux fichiers sans image.
@@ -419,11 +434,9 @@ impl Pane {
                         Some(c) if c.is_alphabetic() => c.to_uppercase().collect(),
                         _ => "0 – 9 et symboles".into(),
                     },
-                    (4, n) => ["Aujourd'hui", "Hier", "Ces 7 derniers jours", "Ces 30 derniers jours", "Cette année", "Plus ancien"]
-                        [n as usize]
-                        .into(),
+                    (4, n) => Slots::title(Sort::Date, n as usize).into(),
                     (5, n) => Kind::ALL[n as usize].plural().into(),
-                    (_, n) => ["Plus de 1 Go", "De 100 Mo à 1 Go", "De 1 à 100 Mo", "Moins de 1 Mo", "Vides"][n as usize].into(),
+                    (_, n) => Slots::title(Sort::Size, n as usize).into(),
                 };
                 groups.push((title, 0));
             }
@@ -451,10 +464,6 @@ impl Pane {
     pub fn clamp(&mut self, h: f32) {
         self.goal = self.goal.clamp(0.0, (self.layout.height - h).max(0.0));
     }
-}
-
-fn first_char(name: &[u16]) -> char {
-    char::decode_utf16(name.iter().copied()).next().and_then(Result::ok).unwrap_or(' ')
 }
 
 #[cfg(test)]
@@ -490,6 +499,14 @@ mod tests {
         p.wanted = vec!["C:\\x\\neuf".into()];
         p.fill(listing(&["neuf/", "b.txt"]), &s, &w, true);
         assert_eq!((p.count, p.focus), (1, Some(0)));
+        // Un filtre qui cacherait le nouveau dossier s'efface ; sinon il reste.
+        let folders = p.list.choices(Sort::Kind, false, &Query::default())[1].key;
+        p.sieve.flip(Sort::Kind, Some(folders));
+        p.fill(listing(&["neuf/", "b.txt"]), &s, &w, true);
+        assert_eq!((p.order.len(), p.count), (1, 0));
+        p.wanted = vec!["C:\\x\\neuf".into()];
+        p.fill(listing(&["neuf/", "b.txt"]), &s, &w, true);
+        assert_eq!((p.order.len(), p.count, p.sieve.is_empty()), (2, 1, true));
     }
 
     #[test]
