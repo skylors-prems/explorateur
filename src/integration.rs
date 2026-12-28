@@ -313,6 +313,8 @@ pub fn restore() -> io::Result<()> {
 }
 
 fn make_link(at: &Path, exe: &Path) -> io::Result<()> {
+    // Depuis `--remplacer`, aucune fenêtre ne l'a encore fait.
+    crate::images::start_com();
     let make = || -> windows::core::Result<()> {
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -367,7 +369,6 @@ mod tests {
     /// Tout se passe dans un dossier temporaire et une clé à part.
     #[test]
     fn install_update_remove() {
-        crate::images::start_com();
         let id = std::process::id().to_string();
         let root = std::env::temp_dir().join(format!("explorateur-installation-{id}"));
         let spot = Spot::under(&root, &id);
