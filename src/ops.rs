@@ -3,6 +3,7 @@
 //! administrateur) et pour la corbeille. De quoi annuler est noté à chaque fois.
 
 use crate::images::start_com;
+use crate::integration::may_create;
 use crate::transfer::{self, Rules};
 use crate::trash;
 use std::collections::HashSet;
@@ -371,6 +372,9 @@ fn targets(sources: &[PathBuf], dest: &Path, clash: Clash) -> Vec<(PathBuf, Path
 
 /// Transfère, laisse à Windows ce qui résiste, puis note de quoi revenir en arrière.
 fn deliver(pairs: &[(PathBuf, PathBuf)], rules: Rules, owner: HWND, progress: &Arc<Progress>) -> Outcome {
+    if let Some(e) = pairs.iter().filter_map(|(_, to)| to.parent()).find_map(|dir| may_create(dir).err()) {
+        return Outcome { error: Some(e), ..Default::default() };
+    }
     // Rien d'ancien n'attend à l'arrivée : l'opération pourra être annulée proprement.
     let clean = pairs.iter().all(|(from, to)| transfer::same(from, to) || to.symlink_metadata().is_err());
     let report = transfer::deliver(pairs, rules, progress);

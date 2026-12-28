@@ -4,6 +4,7 @@ use crate::claude::Claude;
 use crate::disk::{self, Buffer};
 use crate::gfx::Pixels;
 use crate::images::{self, start_com};
+use crate::integration::may_create;
 use crate::kind::{self, Kind};
 use crate::listing::{Item, Listing, Query, fold};
 use crate::ops::{self, Job, Outcome, Progress, Undo};
@@ -421,6 +422,10 @@ pub fn run_job(out: &Outbox, id: u64, work: Work, owner: HWND, progress: Arc<Pro
 pub fn compress(out: &Outbox, id: u64, paths: Vec<PathBuf>, target: PathBuf, progress: Arc<Progress>) {
     out.run(move |out| {
         let mut outcome = Outcome::default();
+        if let Some(Err(e)) = target.parent().map(may_create) {
+            outcome.error = Some(e);
+            return out.send(Msg::Done { job: id, outcome });
+        }
         let dir = paths[0].parent().unwrap_or(Path::new("")).to_path_buf();
         let mut c = tar();
         c.current_dir(&dir).arg("-a").arg("-c").arg("-f").arg(&target).arg("--");
@@ -446,6 +451,10 @@ pub fn extract(out: &Outbox, id: u64, archives: Vec<PathBuf>, progress: Arc<Prog
     out.run(move |out| {
         let mut outcome = Outcome::default();
         for a in archives {
+            if let Some(Err(e)) = a.parent().map(may_create) {
+                outcome.error = Some(e);
+                continue;
+            }
             let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let stem = stem.strip_suffix(".tar").unwrap_or(&stem);
             if a.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {

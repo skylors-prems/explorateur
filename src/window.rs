@@ -144,7 +144,8 @@ impl Host {
             self.app.redraw();
         }
         unsafe {
-            if let Some(r) = self.app.ui.dirty() {
+            // Réduite, elle ne dessine rien : redemander une image tournerait sans fin.
+            if let Some(r) = self.app.ui.dirty().filter(|_| !IsIconic(self.h).as_bool()) {
                 let _ = InvalidateRect(Some(self.h), Some(&pixels(r, self.app.scale)), false);
             }
             match self.app.next_tick() {
@@ -995,7 +996,6 @@ pub fn run(start: Option<Place>, select: Option<PathBuf>, extra: bool, turn: Tur
         let _ = UpdateWindow(h);
         cloak(h, false);
         drop(ready);
-        std::thread::spawn(crate::integration::renew_relay);
         if !quiet {
             let _ = SetForegroundWindow(h);
         }

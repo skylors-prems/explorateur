@@ -1221,7 +1221,7 @@ impl App {
 
     fn paint_settings(&mut self, g: &mut Gfx, all: Rect) {
         let t = self.ui.t;
-        let mut r = self.panel(g, all, 600.0, 592.0, "Réglages");
+        let mut r = self.panel(g, all, 600.0, if integration::store().is_some() { 546.0 } else { 592.0 }, "Réglages");
         // Dans une petite fenêtre, les lignes se resserrent.
         let row = (r.h / 11.0).min(46.0);
         let mut line = |app: &mut App, g: &mut Gfx, label: &str, detail: &str| {
@@ -1271,6 +1271,10 @@ impl App {
             ("Dossiers Claude", "Raccourcis vers les projets de Claude Code, et « Lancer Claude ici »", 48, self.s.claude),
         ];
         for (label, detail, id, on) in switches {
+            // Microsoft ne laisse pas la version du Store ouvrir les dossiers à la place de Windows.
+            if id == 46 && integration::store().is_some() {
+                continue;
+            }
             let c = line(self, g, label, detail);
             self.ui.switch(g, Rect::new(c.right() - 42.0, c.cy() - 11.0, 42.0, 22.0), Act::Button(id), on);
         }

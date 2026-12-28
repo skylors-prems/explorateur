@@ -4,6 +4,7 @@
 //! (nom d'origine, taille et date de suppression).
 
 use crate::disk::{self, Buffer};
+use crate::integration::may_create;
 use crate::places::same;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,7 @@ pub fn list(roots: &[PathBuf]) -> Vec<Trashed> {
 /// Remet un élément à sa place. Si elle est prise, il revient sous un nouveau nom.
 pub fn restore(item: &Trashed) -> io::Result<PathBuf> {
     let parent = item.origin.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    may_create(parent).map_err(io::Error::other)?;
     std::fs::create_dir_all(parent)?;
     let name = item.origin.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let target = free_name(parent, &name, item.is_dir);

@@ -8,6 +8,7 @@ use crate::format;
 use crate::gfx::{Image, Pixels, Rect};
 use crate::images::Images;
 use crate::input::Hold;
+use crate::integration::may_create;
 use crate::kind::Kind;
 use crate::listing::Listing;
 use crate::ops::{self, Clash, Job, Outcome, Progress, Undo};
@@ -1080,6 +1081,7 @@ impl App {
             return self.toast("Ouvre d'abord un dossier pour y coller.", '\u{E77F}', true);
         };
         let write = |name: &str, data: &[u8]| {
+            may_create(&dir)?;
             let path = trash::free_name(&dir, name, false);
             std::fs::write(&path, data).map(|()| path).map_err(|e| tasks::explain(&e))
         };
@@ -1119,6 +1121,9 @@ impl App {
         let Some(dir) = self.pane().dir() else {
             return self.toast("Ouvre d'abord un dossier.", '\u{E8F4}', true);
         };
+        if let Err(e) = may_create(&dir) {
+            return self.toast(&e, '\u{E783}', true);
+        }
         let path = trash::free_name(&dir, if folder { "Nouveau dossier" } else { "Nouveau texte.txt" }, folder);
         let made = if folder { std::fs::create_dir(&path) } else { std::fs::write(&path, "") };
         match made {
