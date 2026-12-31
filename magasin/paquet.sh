@@ -8,12 +8,13 @@ NOM=${1:?nom du paquet}; EDITEUR=${2:?éditeur CN=…}; AFFICHE=${3:?nom affich�
 EXE=${EXE:-target/release/explorateur.exe}
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 OUTILS=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | tail -1)
-# Essais : autre programme, autre dossier.
+# Essais : autre programme, autre dossier, autre commande.
+ALIAS=${ALIAS:-explorateur.exe}
 DIR=${DIR:-target/magasin}
 SORTIE="$PWD/${SORTIE:-dist/Explorateur-Magasin.msix}"
 rm -rf "$DIR" && mkdir -p "$DIR/images" dist
 cp "$EXE" "$DIR/explorateur.exe"
-python - "$NOM" "$EDITEUR" "$AFFICHE" "$TITRE" "$VERSION" "$DIR" <<'P'
+python - "$NOM" "$EDITEUR" "$AFFICHE" "$TITRE" "$VERSION" "$ALIAS" "$DIR" <<'P'
 import sys
 from xml.sax.saxutils import escape
 from pathlib import Path
@@ -21,10 +22,13 @@ sys.path.insert(0, 'assets')
 from PIL import Image
 from logo import draw
 t = Path('magasin/AppxManifest.xml').read_text('utf8')
-for k, v in zip(['NOM', 'EDITEUR', 'AFFICHE', 'TITRE', 'VERSION'], sys.argv[1:6]):
+for k, v in zip(['NOM', 'EDITEUR', 'AFFICHE', 'TITRE', 'VERSION', 'ALIAS'], sys.argv[1:7]):
     t = t.replace(f'@{k}@', escape(v, {'"': '&quot;'}))
-out = Path(sys.argv[6])
+out = Path(sys.argv[7])
 (out / 'AppxManifest.xml').write_text(t, 'utf8')
+# L'éditeur du Registre lit les accents seulement en UTF-16.
+for f in Path('magasin').glob('*.reg'):
+    (out / f.name).write_bytes(f.read_text('utf8').replace('\n', '\r\n').encode('utf-16'))
 def put(name, w, h, logo):
     im = Image.new('RGBA', (w, h))
     im.alpha_composite(draw(logo), ((w - logo) // 2, (h - logo) // 2))

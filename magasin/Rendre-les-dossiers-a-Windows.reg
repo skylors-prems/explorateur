@@ -1,0 +1,16 @@
+Windows Registry Editor Version 5.00
+
+; L'Explorateur Windows reprend les dossiers et Windows+E.
+; Retire seulement ce qu'a ajouté Ouvrir-les-dossiers-avec-Explorateur.reg
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell]
+@=-
+
+[-HKEY_CURRENT_USER\Software\Classes\Directory\shell\open]
+
+[HKEY_CURRENT_USER\Software\Classes\Drive\shell]
+@=-
+
+[-HKEY_CURRENT_USER\Software\Classes\Drive\shell\open]
+
+[-HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}]

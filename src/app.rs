@@ -775,6 +775,8 @@ impl App {
                 self.redraw();
             }
             Msg::Locks(id, found) => self.locks_found(id, found),
+            Msg::Replaced { on, wanted } if on != wanted => self.toast("Rien n'a changé.", '\u{E946}', false),
+            Msg::Replaced { on, .. } => self.say_opener(on),
             Msg::Failed(e) => self.toast(&e, '\u{E783}', true),
             Msg::Note(t) => self.toast(&t, '\u{E930}', false),
         }

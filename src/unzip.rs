@@ -395,12 +395,32 @@ mod tests {
         out
     }
 
+    /// Windows examine un instant tout fichier qui vient de recevoir la marque « venu d'Internet » :
+    /// pendant ce temps il refuse de l'ouvrir ou de le supprimer. On attend qu'il le rende.
+    fn settled<T>(mut ask: impl FnMut() -> io::Result<T>) -> T {
+        let start = std::time::Instant::now();
+        loop {
+            match ask() {
+                Ok(found) => return found,
+                Err(e) => assert!(start.elapsed() < Duration::from_secs(10), "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn clear(d: &Path) {
+        settled(|| std::fs::remove_dir_all(d));
+    }
+
     fn attempt(name: &str, bytes: &[u8]) -> (PathBuf, Result<(PathBuf, Option<String>), Failure>, u64) {
         let d = std::env::temp_dir().join(format!("explo-dezip-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let a = d.join("projet.zip");
         std::fs::write(&a, bytes).unwrap();
-        std::fs::write(d.join("projet.zip:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3").unwrap();
+        let mark = d.join("projet.zip:Zone.Identifier");
+        std::fs::write(&mark, "[ZoneTransfer]\r\nZoneId=3").unwrap();
+        settled(|| File::open(&a));
+        settled(|| std::fs::read(&mark));
         let p = Progress::new("");
         let r = extract(&a, "projet", &p);
         (d, r, p.done.load(Ordering::Relaxed))
@@ -410,23 +430,28 @@ mod tests {
     fn unpacks_safely() {
         let files = [("projet/", ""), ("projet/a/Été.txt", "bonjour"), ("projet/A/été.TXT", "autre"), ("projet/con.txt", "x"), ("projet/a:b.exe", "y")];
         let (d, r, done) = attempt("sur", &zip(&files));
-        let Ok((root, None)) = r else { panic!() };
+        let (root, note) = match r {
+            Ok(found) => found,
+            Err(Failure::Message(why)) => panic!("{why}"),
+            Err(Failure::Unusual) => panic!("archive inattendue"),
+        };
+        assert_eq!(note, None);
         assert_eq!((root.clone(), done), (d.join("projet"), 14));
         assert_eq!(std::fs::read_to_string(root.join("a/Été.txt")).unwrap(), "bonjour");
         assert_eq!(std::fs::read_to_string(root.join("a/(2) été.TXT")).unwrap(), "autre");
-        assert!(root.join("_con.txt").is_file() && root.join("a_b.exe").is_file());
+        assert!(root.join("_con.txt").is_file() && settled(|| std::fs::metadata(root.join("a_b.exe"))).is_file());
         // La marque « vient d'Internet » suit les programmes.
-        assert!(std::fs::read_to_string(root.join("a_b.exe:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+        assert!(settled(|| std::fs::read_to_string(root.join("a_b.exe:Zone.Identifier"))).contains("ZoneId=3"));
         let day = std::fs::metadata(root.join("_con.txt")).unwrap().modified().unwrap();
         assert!(day > SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000), "{day:?}");
-        std::fs::remove_dir_all(d).unwrap();
+        clear(&d);
     }
 
     #[test]
     fn refuses_traps_and_damage() {
         let (d, r, _) = attempt("piege", &zip(&[("../dehors.txt", "x")]));
         assert!(matches!(r, Err(Failure::Message(_))) && !d.join("dehors.txt").exists() && !d.join("projet").exists());
-        std::fs::remove_dir_all(d).unwrap();
+        clear(&d);
         // Un octet changé : ce fichier est refusé, l'autre arrive.
         let mut bytes = zip(&[("bon.txt", "correct"), ("mauvais.txt", "ABCDEF")]);
         let i = bytes.windows(6).position(|w| w == b"ABCDEF").unwrap();
@@ -435,9 +460,9 @@ mod tests {
         let Ok((root, Some(error))) = r else { panic!() };
         assert!(error.contains("mauvais.txt") && !root.join("mauvais.txt").exists() && root.join("bon.txt").is_file());
         assert_eq!(done, 7);
-        std::fs::remove_dir_all(d).unwrap();
+        clear(&d);
         let (d, r, _) = attempt("autre", b"pas une archive");
         assert!(matches!(r, Err(Failure::Unusual)));
-        std::fs::remove_dir_all(d).unwrap();
+        clear(&d);
     }
 }

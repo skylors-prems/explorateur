@@ -1,0 +1,39 @@
+Windows Registry Editor Version 5.00
+
+; Les dossiers et Windows+E s'ouvrent dans Explorateur.
+; Rien n'est supprimé de Windows, et seul ton compte est concerné.
+; Pour revenir en arrière : Rendre-les-dossiers-a-Windows.reg
+;
+; Les suites de chiffres sont du texte écrit à la façon de Windows :
+;   dossiers et disques : "%LOCALAPPDATA%\Microsoft\WindowsApps\explorateur.exe" "%1"
+;   Windows+E : "%LOCALAPPDATA%\Microsoft\WindowsApps\explorateur.exe"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell]
+@="open"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\open\command]
+@=hex(2):22,00,25,00,4c,00,4f,00,43,00,41,00,4c,00,41,00,50,00,50,00,44,00,\
+  41,00,54,00,41,00,25,00,5c,00,4d,00,69,00,63,00,72,00,6f,00,73,00,6f,00,\
+  66,00,74,00,5c,00,57,00,69,00,6e,00,64,00,6f,00,77,00,73,00,41,00,70,00,\
+  70,00,73,00,5c,00,65,00,78,00,70,00,6c,00,6f,00,72,00,61,00,74,00,65,00,\
+  75,00,72,00,2e,00,65,00,78,00,65,00,22,00,20,00,22,00,25,00,31,00,22,00,\
+  00,00
+
+[HKEY_CURRENT_USER\Software\Classes\Drive\shell]
+@="open"
+
+[HKEY_CURRENT_USER\Software\Classes\Drive\shell\open\command]
+@=hex(2):22,00,25,00,4c,00,4f,00,43,00,41,00,4c,00,41,00,50,00,50,00,44,00,\
+  41,00,54,00,41,00,25,00,5c,00,4d,00,69,00,63,00,72,00,6f,00,73,00,6f,00,\
+  66,00,74,00,5c,00,57,00,69,00,6e,00,64,00,6f,00,77,00,73,00,41,00,70,00,\
+  70,00,73,00,5c,00,65,00,78,00,70,00,6c,00,6f,00,72,00,61,00,74,00,65,00,\
+  75,00,72,00,2e,00,65,00,78,00,65,00,22,00,20,00,22,00,25,00,31,00,22,00,\
+  00,00
+
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command]
+@=hex(2):22,00,25,00,4c,00,4f,00,43,00,41,00,4c,00,41,00,50,00,50,00,44,00,\
+  41,00,54,00,41,00,25,00,5c,00,4d,00,69,00,63,00,72,00,6f,00,73,00,6f,00,\
+  66,00,74,00,5c,00,57,00,69,00,6e,00,64,00,6f,00,77,00,73,00,41,00,70,00,\
+  70,00,73,00,5c,00,65,00,78,00,70,00,6c,00,6f,00,72,00,61,00,74,00,65,00,\
+  75,00,72,00,2e,00,65,00,78,00,65,00,22,00,00,00
+"DelegateExecute"=""

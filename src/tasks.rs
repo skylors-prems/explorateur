@@ -42,6 +42,8 @@ pub enum Msg {
     Programs(u64, Vec<Program>),
     /// Programmes qui tiennent des fichiers, pour la recherche de ce numéro.
     Locks(u64, crate::locks::Users),
+    /// Windows a posé sa question : les dossiers s'ouvrent-ils ici, et était-ce le but ?
+    Replaced { on: bool, wanted: bool },
     Failed(String),
     Note(String),
 }

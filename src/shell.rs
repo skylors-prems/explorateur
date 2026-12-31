@@ -6,7 +6,7 @@ use crate::ops::{shell_item, shell_name};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, IPersistFile, STGM_READ,
     STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -18,11 +18,12 @@ use windows::Win32::System::Ole::{
     CF_BITMAP, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
     OleInitialize, ReleaseStgMedium,
 };
+use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, PDFF_DEFAULT, PSFormatForDisplayAlloc};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, Interface, PCSTR, PCWSTR, Result, w};
+use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, Result, w};
 
 // ---------------------------------------------------------------- presse-papiers
 
@@ -312,6 +313,27 @@ pub fn open(path: &Path, verb: Option<&'static str>, failed: impl FnOnce(String)
             }
         }
     });
+}
+
+/// Lance un programme de Windows et attend qu'il se ferme.
+pub fn run_and_wait(exe: &Path, args: &str) -> std::io::Result<()> {
+    let (file, args) = (HSTRING::from(exe), HSTRING::from(args));
+    unsafe {
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        ShellExecuteExW(&mut info).map_err(|e| std::io::Error::from_raw_os_error(disk::win32(&e) as i32))?;
+        if !info.hProcess.is_invalid() {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let _ = CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
 }
 
 fn choose_program(file: &[u16]) {

@@ -2,8 +2,10 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap uap3 desktop rescap">
   <Identity Name="@NOM@" Publisher="@EDITEUR@" Version="@VERSION@.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>@TITRE@</DisplayName>
@@ -27,6 +29,13 @@
         Square44x44Logo="images\Carre44.png">
         <uap:DefaultTile Wide310x150Logo="images\Large310.png" Square71x71Logo="images\Carre71.png" Square310x310Logo="images\Carre310.png" />
       </uap:VisualElements>
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="explorateur.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="@ALIAS@" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities>

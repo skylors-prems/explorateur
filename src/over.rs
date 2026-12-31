@@ -91,6 +91,8 @@ pub enum Dialog {
     Clash { sources: Vec<PathBuf>, dest: PathBuf, moving: bool, cut: bool, taken: Vec<PathBuf> },
     Erase(Vec<PathBuf>),
     EmptyTrash,
+    /// Version du Store : prévenir avant que Windows pose ses questions.
+    Replace,
     Batch(Batch),
     Locks(Locks),
 }
@@ -1125,6 +1127,19 @@ impl App {
                 g.text("Tout ce qu'elle contient sera supprimé pour toujours.", r.take_top(26.0), Font::Body, t.soft, Align::Left);
                 self.buttons(g, r.take_bottom(40.0), &[("Vider", 1, Tone::Danger), ("Garder", 0, Tone::Plain)]);
             }
+            Dialog::Replace => {
+                let mut r = self.panel(g, all, 560.0, 296.0, "Ouvrir tous les dossiers ici ?");
+                self.buttons(g, r.take_bottom(40.0), &[("Continuer", 1, Tone::Accent), ("Annuler", 0, Tone::Plain)]);
+                let mut say = |text: &str, c| {
+                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    let h = g.paragraph(&wide, r, Font::Body, c, Align::Left);
+                    r.take_top(h + 12.0);
+                };
+                say("Windows va te demander ton accord. Réponds « Oui » : c'est lui qui fait le changement.", t.text);
+                // La version du Store n'a pas le droit de toucher aux épingles : c'est à l'utilisateur de le faire.
+                say("L'icône jaune de la barre des tâches ouvrira toujours l'Explorateur Windows. Pour la remplacer : clic droit sur l'icône d'Explorateur, puis « Épingler à la barre des tâches ».", t.soft);
+                say("Avant de désinstaller Explorateur, reviens couper ce réglage. Sinon, tes dossiers ne s'ouvriront plus tant que tu ne l'auras pas réinstallé.", t.danger);
+            }
             Dialog::Erase(paths) => {
                 let paths = paths.clone();
                 let mut r = self.panel(g, all, 500.0, 210.0 + lines(paths.len()), "Supprimer pour toujours ?");
@@ -1239,6 +1254,8 @@ impl App {
                 }
             }
             (Dialog::Erase(paths), 1) => self.erase(paths),
+            (Dialog::Replace, 1) => self.ask_windows(true),
+            (Dialog::Replace, _) => self.over = Some(Over::Settings),
             (Dialog::Clash { sources, dest, moving, cut, .. }, 1) => self.transfer_now(sources, dest, moving, cut, Clash::KeepBoth),
             (Dialog::Clash { sources, dest, moving, cut, .. }, 2) => self.transfer_now(sources, dest, moving, cut, Clash::Replace),
             (Dialog::Clash { mut sources, dest, moving, cut, taken }, 3) => {
@@ -1401,9 +1418,24 @@ impl App {
 
     // ------------------------------------------------ réglages
 
+    /// Version du Store : Windows pose sa question, dans sa propre fenêtre.
+    fn ask_windows(&mut self, on: bool) {
+        self.over = Some(Over::Settings);
+        self.out.run(move |out| {
+            out.send(match integration::ask_windows(on) {
+                Ok(now) => Msg::Replaced { on: now, wanted: on },
+                Err(e) => Msg::Failed(format!("Windows n'a pas pu ouvrir ses réglages : {e}")),
+            });
+        });
+    }
+
+    pub fn say_opener(&mut self, ours: bool) {
+        self.toast(if ours { "Les dossiers s'ouvrent maintenant ici." } else { "L'Explorateur Windows a repris sa place." }, '\u{E73E}', false);
+    }
+
     fn paint_settings(&mut self, g: &mut Gfx, all: Rect) {
         let t = self.ui.t;
-        let mut r = self.panel(g, all, 600.0, if integration::store().is_some() { 546.0 } else { 592.0 }, "Réglages");
+        let mut r = self.panel(g, all, 600.0, 592.0, "Réglages");
         // Dans une petite fenêtre, les lignes se resserrent.
         let row = (r.h / 11.0).min(46.0);
         let mut line = |app: &mut App, g: &mut Gfx, label: &str, detail: &str| {
@@ -1441,6 +1473,8 @@ impl App {
                 g.icon('\u{E770}', x, y, Font::IconTiny, rgba(0xffffff, 0.95));
             }
         }
+        // Désinstaller l'appli du Store ne prévient pas le programme : il ne peut pas rendre la place lui-même.
+        let opener = if integration::store().is_some() { "Dossiers et Windows+E ; à couper avant de désinstaller" } else { "Dossiers et Windows+E s'ouvrent ici ; l'original reste installé" };
         let switches: [(&str, &str, u8, bool); 9] = [
             ("Fond teinté", "Les couleurs du papier peint, très floues", 40, self.s.backdrop),
             ("Lignes serrées", "Plus d'éléments à l'écran", 41, self.s.compact),
@@ -1448,15 +1482,11 @@ impl App {
             ("Extensions des fichiers", "", 43, self.s.extensions),
             ("Taille des dossiers", "Calculée en arrière-plan", 44, self.s.folder_sizes),
             ("Rouvrir les onglets", "Au prochain démarrage", 45, self.s.session),
-            ("Remplacer l'Explorateur Windows", "Dossiers et Windows+E s'ouvrent ici ; l'original reste installé", 46, integration::is_active()),
+            ("Remplacer l'Explorateur Windows", opener, 46, integration::is_active()),
             ("Volet d'aperçu", "", 47, self.s.preview),
             ("Dossiers Claude", "Raccourcis vers les projets de Claude Code, et « Lancer Claude ici »", 48, self.s.claude),
         ];
         for (label, detail, id, on) in switches {
-            // Microsoft ne laisse pas la version du Store ouvrir les dossiers à la place de Windows.
-            if id == 46 && integration::store().is_some() {
-                continue;
-            }
             let c = line(self, g, label, detail);
             self.ui.switch(g, Rect::new(c.right() - 42.0, c.cy() - 11.0, 42.0, 22.0), Act::Button(id), on);
         }
@@ -1484,11 +1514,17 @@ impl App {
             43 => self.s.extensions = !self.s.extensions,
             44 => self.s.folder_sizes = !self.s.folder_sizes,
             45 => self.s.session = !self.s.session,
+            46 if integration::store().is_some() => {
+                if integration::is_active() {
+                    self.ask_windows(false);
+                } else {
+                    self.over = Some(Over::Dialog(Dialog::Replace));
+                }
+            }
             46 => {
                 let done = if integration::is_active() { integration::restore() } else { integration::enable() };
                 match done {
-                    Ok(()) if integration::is_active() => self.toast("Les dossiers s'ouvrent maintenant ici.", '\u{E73E}', false),
-                    Ok(()) => self.toast("L'Explorateur Windows a repris sa place.", '\u{E73E}', false),
+                    Ok(()) => self.say_opener(integration::is_active()),
                     Err(e) => self.toast(&tasks::explain(&e), '\u{E783}', true),
                 }
             }
